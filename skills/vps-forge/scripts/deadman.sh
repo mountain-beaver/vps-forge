@@ -864,6 +864,7 @@ case "$cmd" in
     fi
     [[ -s "$STATE/restore-partial" ]] && echo "that rollback was $(cat "$STATE/restore-partial")"
     echo "snapshots:"; find "$STATE" -mindepth 1 -maxdepth 1 -type d -name '20*' -printf '  %f\n' 2>/dev/null | sort
+    exit 0   # nothing found (never armed) is not an error
     ;;
   restore)
     need_root; not_inside_run restore
