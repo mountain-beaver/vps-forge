@@ -22,7 +22,7 @@ run() { # image suite
   local cmd
   case "$2" in
     # tests/run.sh is the repo-wide lint suite; run it once as root so the deadman test runs.
-    checks)    cmd='apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq shellcheck python3-yaml >/dev/null && bash tests/run.sh' ;;
+    checks)    cmd='apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq shellcheck python3-yaml python3-jsonschema >/dev/null && bash tests/run.sh' ;;
     templates) cmd='bash tests/templates.sh' ;;
     audit)     cmd='bash tests/audit-scenarios.sh' ;;
     *) echo "unknown suite: $2 (checks | templates | audit)" >&2; return 2 ;;

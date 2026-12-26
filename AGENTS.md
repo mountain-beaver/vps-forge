@@ -15,7 +15,7 @@ Behaviour evals live in `evals/` at the repository root (`claude plugin eval` fo
 - `make ci`: the per-distro CI suites (checks, templates, audit) in podman/docker containers on Debian 12/13 and Ubuntu 22.04/24.04/26.04. `make ci-all` adds the systemd suites (`audit-systemd`, `deadman-systemd`, `deadman-external`); only CI's macOS job for `external-check.sh` has no local target.
   - Narrow it with `DISTRO=debian:13 make templates` or `make audit`.
 - `make lint`: the static checks only (no containers, no network, no root).
-- Tools: bash, shellcheck, python3 with PyYAML, jq, zip, and podman or docker for the container suites.
+- Tools: bash, shellcheck, python3 with PyYAML and jsonschema, jq, zip, and podman or docker for the container suites.
 - `make eval`: runs the behaviour evals. It spends tokens, so run it only when asked.
 
 ## Invariants (CI enforces most of them)

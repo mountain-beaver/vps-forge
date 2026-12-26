@@ -1,4 +1,4 @@
-# vps-forge developer tasks. Needs bash, shellcheck, python3 + PyYAML and zip; the container
+# vps-forge developer tasks. Needs bash, shellcheck, python3 + PyYAML + jsonschema and zip; the container
 # suites also need podman or docker.
 
 SKILL   := skills/vps-forge

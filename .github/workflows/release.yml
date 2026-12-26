@@ -22,7 +22,7 @@ jobs:
           s=$(sed -n '/^metadata:/,/^[^ ]/s/^  version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' skills/vps-forge/SKILL.md)
           [ "v$s" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match SKILL.md metadata.version $s"; exit 1; }
       - name: Checks
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck python3-yaml && sudo bash tests/run.sh
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck python3-yaml python3-jsonschema && sudo bash tests/run.sh
       - name: Build skill zip (for claude.ai upload)
         run: make package
       # SLSA build provenance for the zip and every script, so a downloaded file can be checked:
