@@ -991,10 +991,14 @@ docker_is_db_panel() { # container_name image_name -> 0 if known DB admin panel
 }
 docker_port_is_paas() { # host_port proto -> 0 if expected PaaS panel/swarm service port
   [[ "$PROFILE" == "paas" ]] || return 1
+  # Only the ports of the panel that is really here: Grafana on 3000 next to Coolify is a finding.
+  local p=",${PAAS_DETECTED:-coolify,dokploy,caprover},"
   case "$1/$2" in
-    8000/tcp|6001/tcp|6002/tcp|3000/tcp|2377/tcp|7946/tcp|7946/udp|4789/udp) return 0 ;;
+    8000/tcp|6001/tcp|6002/tcp) [[ "$p" == *,coolify,* ]] ;;
+    3000/tcp) [[ "$p" == *,dokploy,* || "$p" == *,caprover,* ]] ;;
+    2377/tcp|7946/tcp|7946/udp|4789/udp) [[ "$p" == *,dokploy,* || "$p" == *,caprover,* || "$p" == *,coolify,* ]] ;;
+    *) return 1 ;;
   esac
-  return 1
 }
 
 if have docker && docker info >/dev/null 2>&1; then
@@ -1587,6 +1591,8 @@ os_share_name() {
     *) fam="Linux" ;;
   esac
   if [[ "$OS_VER" =~ ^([0-9]+) ]]; then maj=${BASH_REMATCH[1]}; fi
+  # An Ubuntu release is YY.MM: 24.04 and 24.10 are different systems.
+  [[ "$fam" == Ubuntu && "$OS_VER" =~ ^([0-9]+\.[0-9]+) ]] && maj=${BASH_REMATCH[1]}
   printf '%s' "${fam}${maj:+ $maj}"
 }
 
