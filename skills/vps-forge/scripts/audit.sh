@@ -1091,10 +1091,10 @@ if have docker && docker info >/dev/null 2>&1; then
       warn exposure.docker_db "container '$cname' publishes ${db_filtered%,} publicly (database or DB admin panel); Docker bypasses ufw, DOCKER-USER has DROP/REJECT rules but filtering of these ports is not verified (check iptables -S DOCKER-USER; bind to 127.0.0.1 or remove ports:)"
     fi
     if [[ -n "$db_all" ]]; then dock_flag=1
-      fail exposure.docker_db "container '$cname' publishes ${db_all%,} on all interfaces (database or DB admin panel); Docker bypasses ufw. Remove ports: or bind to 127.0.0.1"
+      fail exposure.docker_db "container '$cname' publishes ${db_all%,} on all interfaces (database or DB admin panel); Docker bypasses ufw. Remove ports: or bind to 127.0.0.1. If it must stay public, $DU_HINT"
     fi
     if [[ -n "$db_public" ]]; then dock_flag=1
-      fail exposure.docker_db "container '$cname' publishes ${db_public%,} on a public address (database or DB admin panel); Docker bypasses ufw. Remove ports: or bind to 127.0.0.1"
+      fail exposure.docker_db "container '$cname' publishes ${db_public%,} on a public address (database or DB admin panel); Docker bypasses ufw. Remove ports: or bind to 127.0.0.1. If it must stay public, $DU_HINT"
     fi
     if [[ -n "$filtered" ]]; then dock_flag=1
       warn exposure.docker "container '$cname' publishes ${filtered%,} publicly; Docker bypasses ufw, DOCKER-USER has DROP/REJECT rules but filtering of these ports is not verified (check iptables -S DOCKER-USER)"

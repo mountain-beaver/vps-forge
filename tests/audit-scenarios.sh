@@ -12,6 +12,7 @@ AUDIT=$SKILL/scripts/audit.sh
 . /etc/os-release
 echo "audit scenarios on $PRETTY_NAME"
 export DEBIAN_FRONTEND=noninteractive
+export TMPDIR=/opt   # stubs in /tmp would be a true compromise.tmp_exec finding and cost points
 apt-get update -qq >/dev/null
 apt_install openssh-server python3 iproute2 procps unattended-upgrades
 prepare_sshd
@@ -42,6 +43,10 @@ msg_has() { # scenario check-id regex description: the check's message matches
 m=[c["message"] for c in json.load(open(sys.argv[1]))["checks"] if c["id"]==sys.argv[2]]
 sys.exit(0 if m and re.search(sys.argv[3], m[0]) else 1)' "$OUT" "$2" "$3" && ok "$1: $4" || bad "$1: $2 not: $4"
 }
+
+# A second UID 0 account. userdel refuses to remove it ("used by process 1"), so edit the files.
+del_toor() { sed -i '/^toor:/d' /etc/passwd /etc/shadow; }
+add_toor() { del_toor; echo 'toor:x:0:0::/root:/bin/bash' >> /etc/passwd; echo 'toor:!:20000::::::' >> /etc/shadow; }
 
 run_audit() { # scenario [extra audit.sh args...]
   local scen=$1; shift
@@ -126,7 +131,7 @@ mblock() { # scenario STATUS block-lines...
 mblock match-user FAIL 'Match User forgeadmin' '    PasswordAuthentication yes'
 mblock match-group FAIL 'Match Group sshusers' '    PasswordAuthentication yes'
 mblock match-root WARN 'Match User root' '    PermitRootLogin yes'
-mblock match-root-pw FAIL 'Match User root' '    PermitRootLogin yes' '    PasswordAuthentication yes' '    AuthenticationMethods any'
+mblock match-root-pw FAIL 'Match User root' '    PermitRootLogin yes' '    PasswordAuthentication yes' '    AuthenticationMethods publickey password'
 mblock match-kbd FAIL 'Match User forgeadmin' '    KbdInteractiveAuthentication yes' '    AuthenticationMethods publickey keyboard-interactive'
 mblock match-2fa INFO 'Match User forgeadmin' '    KbdInteractiveAuthentication yes' '    AuthenticationMethods publickey,keyboard-interactive'
 mblock match-2fa-password INFO 'Match User forgeadmin' '    PasswordAuthentication yes' '    AuthenticationMethods publickey,password'
@@ -310,7 +315,7 @@ PATH="$STUB:$PATH" run_audit docker
 dmsg() { python3 -I -c 'import json,sys
 print("\n".join(c["status"]+" "+c["id"]+" "+c["message"] for c in json.load(open(sys.argv[1]))["checks"] if c["id"] in ("exposure.docker","exposure.docker_db")))' "$OUT"; }
 dck() { # what status pattern
-  if dmsg | grep -qE "^$2 [^ ]+ .*$3"; then ok "docker: $1 = $2"; else bad "docker: $1 not $2: $(dmsg | paste -sd'|' -)"; fi
+  if dmsg | grep -E "^$2 " | grep -qE "$3"; then ok "docker: $1 = $2"; else bad "docker: $1 not $2: $(dmsg | paste -sd'|' -)"; fi
 }
 dck public-ip-db FAIL "'pg' publishes 203\.0\.113\.10:5432"
 dck all-interfaces-db-panel FAIL "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp,:::8081"
@@ -332,12 +337,12 @@ expect_grade docker-user-accept-only F
 # DROP/REJECT rules in DOCKER-USER: public mappings become WARN, explicitly saying filtering is not verified.
 export DU_RULES4=$'-A DOCKER-USER -i eth0 -m conntrack --ctstate NEW -j DROP\n'
 PATH="$STUB:$PATH" run_audit docker-user
-dck filtered-public-ip WARN "'pg' publishes 203\.0\.113\.10:5432->5432/tcp publicly; .*not verified"
-dck filtered-v4 WARN "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp publicly; .*not verified"
+dck filtered-public-ip WARN "'pg' publishes 203\.0\.113\.10:5432->5432/tcp publicly.*not verified"
+dck filtered-v4 WARN "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp publicly.*not verified"
 dck unfiltered-v6 FAIL "'adminer' publishes :::8081->8080/tcp on all interfaces"
 export DU_RULES6=$DU_RULES4
 PATH="$STUB:$PATH" run_audit docker-user6
-dck filtered-both WARN "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp,:::8081->8080/tcp publicly; .*not verified"
+dck filtered-both WARN "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp,:::8081->8080/tcp publicly.*not verified"
 dmsg | grep -q '^FAIL ' && bad "docker: FAIL despite DOCKER-USER DROP rules: $(dmsg | grep '^FAIL' | paste -sd'|' -)" || ok "docker: no FAIL with DOCKER-USER DROP rules"
 # ufw allowlists Cloudflare (cf-sync), but Docker publishes the proxy around ufw.
 cat > "$STUB/ufw" <<'STUBEOF'
@@ -661,12 +666,12 @@ expect no-leftovers accounts.temp_sudo absent
 step "compromise indicators"
 # Never leave a second UID-0 account, a preload or a root cron behind, even on abort.
 cleanup_compromise() {
-  userdel toor 2>/dev/null || sed -i '/^toor:/d' /etc/passwd /etc/shadow
+  del_toor
   rm -f /etc/ld.so.preload /etc/cron.d/updater /etc/systemd/system/dbus-helper.service /root/.config/systemd/user/sync.service
 }
 trap cleanup_compromise EXIT
 trap 'exit 130' INT TERM
-useradd -o -u 0 -M -s /bin/bash toor 2>/dev/null
+add_toor
 # Preload libc itself: as suspicious as a rootkit to the audit, harmless to every process.
 ldconfig -p | awk '/libc\.so\.6 .*x86-64|libc\.so\.6 .*AArch64/{print $NF; exit}' > /etc/ld.so.preload
 [[ -s /etc/ld.so.preload ]] || bad "cannot find libc for the preload scenario"
@@ -697,7 +702,7 @@ GBASE=$(mktemp -d)
 cleanup_gbase() {
   rm -rf "$GBASE" /data/coolify /etc/cron.d/zz-grade-backup /etc/systemd/journald.conf.d/10-vps-forge-test.conf \
     /etc/ld.so.preload /etc/apt/apt.conf.d/99-grade-uu-off
-  userdel toor 2>/dev/null || sed -i '/^toor:/d' /etc/passwd /etc/shadow
+  del_toor
   userdel canaryuser77 2>/dev/null || true
   gpasswd -d root sshusers >/dev/null 2>&1 || true
   [[ "${MADE_SD_DIR:-0}" == 1 ]] && rmdir /run/systemd/system 2>/dev/null || true
@@ -852,11 +857,11 @@ expect_grade non-root-cap-d incomplete
 expect_cap non-root-cap-d D updates.unattended
 rm -f /etc/apt/apt.conf.d/99-grade-uu-off
 
-useradd -o -u 0 -M -s /bin/bash toor 2>/dev/null
+add_toor
 su -s /bin/bash forgeadmin -c "PATH='$GBASE:$PATH' bash '$AUDIT' --json" > "$OUT" || true
 expect_grade non-root-cap-f incomplete
 expect_cap non-root-cap-f F accounts.uid0
-userdel toor 2>/dev/null || sed -i '/^toor:/d' /etc/passwd /etc/shadow
+del_toor
 
 # 9. Custom backup timer -> backups.job PASS ("job found") + backups.restore INFO ("restore verified: no")
 setup_grade_a
@@ -902,10 +907,10 @@ DOCK_PS='canarybox88|203.0.113.249:5432->5432/tcp|postgres:16' \
   PATH="$DOCK_STUB:$GBASE:$PATH" bash "$AUDIT" --share=md >"$SHARE_A_MD" 2>"$SHARE_A_MD_ERR" || true
 
 # Cause 2 for F: extra UID 0 (no Docker at all)
-useradd -o -u 0 -M -s /bin/bash toor 2>/dev/null
+add_toor
 PATH="$DOCK_STUB:$GBASE:$PATH" bash "$AUDIT" --share >"$SHARE_B_TXT" 2>"$SHARE_B_ERR" || true
 PATH="$DOCK_STUB:$GBASE:$PATH" bash "$AUDIT" --share=md >"$SHARE_B_MD" 2>"$SHARE_B_MD_ERR" || true
-userdel toor 2>/dev/null || sed -i '/^toor:/d' /etc/passwd /etc/shadow
+del_toor
 
 if [[ ! -s "$SHARE_A_ERR" && ! -s "$SHARE_A_MD_ERR" && ! -s "$SHARE_B_ERR" && ! -s "$SHARE_B_MD_ERR" ]]; then
   ok "share: stderr is empty for both formats"
