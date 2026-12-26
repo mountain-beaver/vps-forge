@@ -118,7 +118,8 @@ After=local-fs.target network.target ssh.service ssh.socket ufw.service nftables
 
 [Service]
 Type=oneshot
-TimeoutStartSec=5min
+# longer than the 5 minutes that 'restore --armed' may wait for the lock
+TimeoutStartSec=15min
 ExecStart=/bin/bash $STATE/bin/deadman.sh restore --armed $dir
 
 [Install]
@@ -267,14 +268,20 @@ snapshot() { # -> prints snapshot dir
     for u in "${UNITS[@]}"; do echo "$u $(systemctl is-enabled "$u" 2>/dev/null | head -n 1)"; done > "$dir/units"
     # tables present now; a rollback deletes only newer ones that the rolled-back config declares
     command -v nft >/dev/null 2>&1 && { nft list tables > "$dir/nft-tables" 2>/dev/null || rm -f "$dir/nft-tables"; }
+    for u in iptables ip6tables; do
+      command -v "$u" >/dev/null 2>&1 || continue
+      base_chains "$u" > "$dir/$u" || rm -f "$dir/$u"
+    done
   fi
   {
-    local ufw_active=0 ssh_socket=0 nft_active=0
+    local ufw_active=0 ssh_socket=0 nft_active=0 docker_rules=0
     if [[ "$SKIP_SERVICES" != 1 ]]; then
       command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active' && ufw_active=1
       systemctl is-enabled --quiet ssh.socket 2>/dev/null && ssh_socket=1
       systemctl is-active --quiet nftables 2>/dev/null && nft_active=1
+      docker_rules_present && docker_rules=1
     fi
+    echo "docker_rules=$docker_rules"
     echo "ufw_active=$ufw_active"; echo "ssh_socket=$ssh_socket"; echo "nft_active=$nft_active"
     echo "created=$(date -u +%FT%TZ)"
   } > "$dir/meta"
@@ -370,6 +377,84 @@ drop_new_nft_tables() { # snapshot-dir rolled-back-dir changed-paths...
   done < <(nft list tables 2>/dev/null)
 }
 
+# Load the restored /etc/nftables.conf. With Docker running, a "flush ruleset" in it would wipe
+# Docker's tables too, so then only the tables that the old and the new config declare are
+# replaced, in one transaction. A config that includes other files or shares a table with Docker
+# is loaded whole instead; restore_docker_rules repairs Docker afterwards. Leaving the old rules
+# loaded is never an option: they may be what locked the admin out.
+reload_nftables() { # rolled-back-dir
+  local conf=/etc/nftables.conf old="$1/etc/nftables.conf" script fam name rc declared
+  nft -c -f "$conf" || return 1
+  if systemctl is-active --quiet docker 2>/dev/null; then
+    declared=$(nft_declared_tables "$conf" "$old" | sort -u)
+    if [[ -n "$declared" ]] && ! grep -qsE '^[[:space:]]*include[[:space:]]' "$conf" "$old" \
+       && ! grep -qE '^(ip|ip6) (nat|filter|raw|mangle|docker-bridges)$' <<<"$declared"; then
+      script=$(mktemp) || return 1
+      while read -r fam name; do
+        printf 'table %s %s {}\ndelete table %s %s\n' "$fam" "$name" "$fam" "$name"
+      done <<<"$declared" > "$script"
+      sed -E 's/^([[:space:]]*)flush[[:space:]]+ruleset[[:space:]]*;?/\1/' "$conf" >> "$script"
+      nft -f "$script"; rc=$?
+      rm -f "$script"
+      ((rc)) || return 0
+      log "WARNING: could not replace only the declared nftables tables; loading $conf whole"
+    fi
+  fi
+  nft -f "$conf"
+}
+
+base_chains() { # iptables|ip6tables -> policy and rules of INPUT and OUTPUT
+  "$1" -w 10 -S INPUT 2>/dev/null && "$1" -w 10 -S OUTPUT 2>/dev/null
+}
+# `iptables -P INPUT DROP` or `iptables -I INPUT ...` changes no file, so restoring files can't
+# undo it. Put the policy and rules of INPUT and OUTPUT back as they were at arm. Jumps to
+# fail2ban's chains are kept as they are now: fail2ban adds and removes those at runtime.
+restore_base_chains() { # snapshot-dir
+  local ipt was now rc=0
+  for ipt in iptables ip6tables; do
+    [[ -s "$1/$ipt" ]] && command -v "$ipt" >/dev/null 2>&1 || continue
+    was=$(grep -vE -- '-j f2b-' "$1/$ipt")
+    now=$(base_chains "$ipt") || { rc=1; continue; }
+    [[ "$was" == "$(grep -vE -- '-j f2b-' <<<"$now")" ]] && continue
+    if { echo '*filter'
+         sed -nE 's/^-P (INPUT|OUTPUT) (ACCEPT|DROP)$/:\1 \2 [0:0]/p' <<<"$was"
+         printf '%s\n' '-F INPUT' '-F OUTPUT'
+         grep -E -- '^-A .*-j f2b-' <<<"$now"
+         grep '^-A ' <<<"$was"
+         echo COMMIT; } | "$ipt-restore" -w 10 --noflush; then
+      log "$ipt: INPUT and OUTPUT are as at snapshot time again"
+    else
+      log "WARNING: could not put the $ipt INPUT and OUTPUT chains back"; rc=1
+    fi
+  done
+  return "$rc"
+}
+
+docker_rules_present() {
+  iptables -w 10 -t nat -S DOCKER >/dev/null 2>&1 || nft list tables 2>/dev/null | grep -q ' docker-bridges$'
+}
+# A "flush ruleset", in the rolled-back change or in the restored config, also removes the rules
+# behind published container ports. Only a daemon restart makes Docker write them again.
+restore_docker_rules() { # snapshot-dir
+  local ids
+  grep -qx 'docker_rules=1' "$1/meta" 2>/dev/null && systemctl is-active --quiet docker 2>/dev/null || return 0
+  docker_rules_present && return 0
+  ids=$(timeout 20 docker ps -q 2>/dev/null)
+  log "Docker's firewall rules were flushed: restarting docker so published ports work again"
+  timeout 180 systemctl restart docker || return 1
+  # containers without a restart policy stay down after a daemon restart
+  # shellcheck disable=SC2086  # one id per word
+  [[ -z "$ids" ]] || timeout 180 docker start $ids >/dev/null 2>&1 || log "WARNING: not every container started again; check 'docker ps -a'"
+  docker_rules_present
+}
+
+# The last step of a rollback. Until here a power loss leaves the boot unit in place, and it
+# repeats the whole restore; after this, later fixes are safe from it.
+end_arm() {
+  sync
+  remove_boot_unit || log "WARNING: cannot remove $STATE/armed or $BOOT_FILE; delete them by hand"
+}
+
 restore() { # snapshot-dir
   local dir=${1:-} tmp p o ufw_active=0 ssh_socket=0 nft_active=0 failed=() changed=() gone
   [[ -n "$dir" && -f "$dir/snapshot.tar" ]] || die "no snapshot found (looked at ${dir:-$STATE/latest})"
@@ -398,8 +483,6 @@ restore() { # snapshot-dir
     if swap_in "$tmp/$p" "${ROOT%/}/$p" "$rb/$p"; then log "restored /$p"; else failed+=("/$p"); fi
   done < "$dir/paths"
   rm -rf "$tmp"
-  # the boot-time rollback must not run again (and revert later fixes) after this one
-  remove_boot_unit || log "WARNING: cannot remove $STATE/armed or $BOOT_FILE; delete them by hand"
   # Paths created AFTER the snapshot (a new /etc/nftables.conf, an ssh.socket port override) are
   # moved aside too. Snapshots without an "absent" list predate it: only the two systemd dirs.
   if [[ -f "$dir/absent" ]]; then gone=$(cat "$dir/absent")
@@ -430,7 +513,7 @@ restore() { # snapshot-dir
   # shellcheck disable=SC1091
   [[ -f "$dir/meta" ]] && . "$dir/meta"
   date -u +%FT%TZ > "$STATE/last-restore"
-  local partial=""
+  local partial="" not_applied=()
   if ((${#failed[@]})); then
     partial="PARTIAL: NOT restored: ${failed[*]}"
     log "ROLLBACK $partial. Fix these by hand from $dir/snapshot.tar (provider console if SSH is down)"
@@ -438,6 +521,7 @@ restore() { # snapshot-dir
   fi
 
   if [[ "$SKIP_SERVICES" == 1 ]]; then
+    end_arm
     log "service actions skipped (test mode); fail2ban unban skipped for: $(recorded_ip "$dir" || echo none)"
     [[ -z "$partial" ]]
     return
@@ -464,8 +548,10 @@ restore() { # snapshot-dir
       log "ssh (re)started (existing sessions are kept)"
     else
       log "WARNING: ssh did not start; check 'journalctl -u ssh' via the provider console"
+      not_applied+=("ssh did not start")
     fi
   else
+    not_applied+=("sshd -t rejects the restored config, ssh not restarted")
     log "WARNING: sshd -t fails even on the restored config: $( (sshd -t 2>&1 || true) | head -n 1). ssh NOT restarted; use the provider console"
   fi
 
@@ -479,19 +565,18 @@ restore() { # snapshot-dir
       log "nftables.service stopped (it was inactive at snapshot time; ruleset not flushed)"
     else
       log "WARNING: could not stop nftables.service"
+      not_applied+=("nftables.service still active")
     fi
     rm -f "$dropin"; systemctl daemon-reload
   fi
 
   local f2b_restart=0
   if [[ " ${changed[*]} " == *" etc/iptables "* ]] && systemctl is-active --quiet netfilter-persistent 2>/dev/null; then
-    # iptables-restore flushes the tables it loads, Docker's chains included
-    if systemctl is-active --quiet docker 2>/dev/null; then
-      log "WARNING: /etc/iptables restored but NOT reloaded (Docker is running). Reload manually: netfilter-persistent reload && systemctl restart docker fail2ban"
-    elif netfilter-persistent reload >/dev/null 2>&1; then
+    # flushes the tables it loads, Docker's chains included: restore_docker_rules puts those back
+    if netfilter-persistent reload >/dev/null 2>&1; then
       log "netfilter-persistent reloaded with the previous /etc/iptables rules"; f2b_restart=1
     else
-      log "WARNING: 'netfilter-persistent reload' failed"
+      log "WARNING: 'netfilter-persistent reload' failed"; not_applied+=("/etc/iptables rules not loaded")
     fi
   fi
 
@@ -499,26 +584,34 @@ restore() { # snapshot-dir
     local now=0
     ufw status 2>/dev/null | grep -q '^Status: active' && now=1
     if [[ "$ufw_active" == 1 ]]; then
-      if [[ $now == 1 ]]; then ufw reload >/dev/null && log "ufw reloaded with previous rules"
-      else ufw --force enable >/dev/null && log "ufw re-enabled with previous rules"; fi
+      if [[ $now == 1 ]]; then
+        if ufw reload >/dev/null; then log "ufw reloaded with previous rules"
+        else log "WARNING: 'ufw reload' failed"; not_applied+=("ufw reload failed"); fi
+      elif ufw --force enable >/dev/null; then log "ufw re-enabled with previous rules"
+      else log "WARNING: 'ufw enable' failed"; not_applied+=("ufw enable failed"); fi
     elif [[ $now == 1 ]]; then
-      ufw --force disable >/dev/null && log "ufw disabled (it was inactive before arm)"
+      if ufw --force disable >/dev/null; then log "ufw disabled (it was inactive before arm)"
+      else log "WARNING: 'ufw disable' failed"; not_applied+=("ufw still active"); fi
     fi
   fi
 
   if [[ "$nft_active" == 1 && "$ufw_active" != 1 && -f /etc/nftables.conf ]]; then
-    # Debian's nftables.conf usually starts with "flush ruleset", which would also wipe Docker's
-    # and fail2ban's tables. Only reload automatically when Docker isn't running.
-    if systemctl is-active --quiet docker 2>/dev/null; then
-      log "WARNING: /etc/nftables.conf restored but NOT reloaded (Docker is running). Reload manually: nft -f /etc/nftables.conf && systemctl restart docker fail2ban"
-    elif nft -c -f /etc/nftables.conf && nft -f /etc/nftables.conf; then
-      log "nftables ruleset reloaded"; f2b_restart=1
-    fi
+    if reload_nftables "$rb"; then log "nftables ruleset reloaded"; f2b_restart=1
+    else log "WARNING: the restored /etc/nftables.conf could not be loaded"; not_applied+=("/etc/nftables.conf not loaded"); fi
   fi
+
+  restore_base_chains "$dir" || not_applied+=("iptables INPUT/OUTPUT differ from the snapshot")
+  restore_docker_rules "$dir" || not_applied+=("Docker's firewall rules are missing: systemctl restart docker")
   ((f2b_restart)) && systemctl is-active --quiet fail2ban 2>/dev/null && systemctl restart fail2ban
 
   unban_client "$dir"
 
+  if ((${#not_applied[@]})); then
+    local list; list=$(printf '; %s' "${not_applied[@]}")
+    partial="${partial:-PARTIAL:}${partial:+;} NOT applied: ${list:2}"
+    echo "$partial" > "$STATE/restore-partial"
+  fi
+  end_arm
   if [[ -n "$partial" ]]; then
     log "restore INCOMPLETE ($partial); the config that was replaced is kept in $rb"
   else
@@ -576,9 +669,8 @@ case "$cmd" in
     if install_boot_unit "$dir" && echo "$dir" > "$STATE/armed"; then
       boot_note="a reboot while armed also rolls back"
     else
-      remove_boot_unit
-      log "WARNING: could not install $BOOT_UNIT; a reboot while armed would skip the rollback"
-      boot_note="NO rollback after a reboot"
+      rm -f "$STATE/armed-at"; remove_boot_unit
+      die "could not install $BOOT_UNIT: a reboot while armed would skip the rollback. NOT armed, change nothing"
     fi
     # the arm's identity: the timer and the boot unit roll back only while it names their snapshot
     echo "$dir" > "$STATE/armed-snapshot" || { rm -f "$STATE/armed-at"; remove_boot_unit; die "cannot write $STATE/armed-snapshot"; }
