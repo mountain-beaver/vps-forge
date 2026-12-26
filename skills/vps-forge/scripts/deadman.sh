@@ -9,6 +9,12 @@
 #   vps-forge-deadman extend MINUTES  still armed and need more time before the test: move the
 #                                     rollback to MINUTES from now. Same snapshot; never use it to
 #                                     keep a change whose test login failed
+#   vps-forge-deadman run [--minutes N] [--ip ADDR] -- COMMAND [ARG...]
+#                                     arm (unless already armed) and run COMMAND under the timer, in
+#                                     its own systemd service: it survives a dropped SSH session, and
+#                                     a rollback stops it and its children before restoring files.
+#                                     Exits with COMMAND's status, or 3 if a rollback ran meanwhile.
+#                                     Never disarms. Processes COMMAND leaves behind are stopped
 #   vps-forge-deadman disarm          the change works: cancel the rollback. Exits 3 (and prints
 #                                     ROLLED BACK) if a rollback already ran since arm: then the
 #                                     changes were NOT kept
@@ -20,6 +26,7 @@
 #
 # Typical use around a risky change:
 #   vps-forge-deadman arm 5 → change sshd/ufw → test from a NEW connection → vps-forge-deadman disarm
+#   vps-forge-deadman run -- ufw enable → test from a NEW connection → vps-forge-deadman disarm
 # The test must bypass SSH multiplexing, or it reuses the old connection and proves nothing:
 #   ssh -o ControlPath=none -o BatchMode=yes -p <port> <admin>@<host> 'sudo -n vps-forge-deadman disarm'
 # (NOPASSWD sudo; for password sudo see references/ssh.md "Test and disarm")
@@ -43,6 +50,7 @@ SKIP_SERVICES=${VPS_FORGE_SKIP_SERVICES:-0}
 STATE="${ROOT%/}/var/lib/vps-forge/deadman"
 UNIT=vps-forge-deadman
 BOOT_UNIT=vps-forge-deadman-boot.service
+RUN_UNIT=vps-forge-deadman-run.service   # the command started by `run`
 BOOT_FILE="${ROOT%/}/etc/systemd/system/$BOOT_UNIT"
 BOOT_LINK="${ROOT%/}/etc/systemd/system/multi-user.target.wants/$BOOT_UNIT"
 KEEP=10
@@ -78,6 +86,24 @@ restore_running() { # the timer's or the boot unit's rollback
     [[ "$(systemctl show -p ActiveState --value "$u" 2>/dev/null)" =~ ^(activating|active|deactivating)$ ]] && return 0
   done
   return 1
+}
+run_active() { # a command started by `run` is still going
+  [[ "$SKIP_SERVICES" == 1 ]] && return 1
+  [[ "$(systemctl show -p ActiveState --value "$RUN_UNIT" 2>/dev/null)" =~ ^(activating|active|deactivating)$ ]]
+}
+# From inside `run` these would wait for, or kill, the command they are part of.
+not_inside_run() { # subcommand
+  if [[ -n "${VPS_FORGE_IN_RUN:-}" ]] || grep -qsF "/$RUN_UNIT" /proc/self/cgroup; then
+    die "'$1' can't be used inside 'vps-forge-deadman run'"
+  fi
+}
+# TERM, 5 seconds, KILL (the unit's TimeoutStopSec), for every process in the unit's cgroup:
+# a command that keeps rewriting the config must not outlive the rollback.
+stop_run() {
+  run_active || return 0
+  log "stopping the command started by 'run'"
+  timeout 20 systemctl stop "$RUN_UNIT" 2>/dev/null || systemctl kill -s KILL "$RUN_UNIT" 2>/dev/null
+  ! run_active && [[ -z "$(cat "/sys/fs/cgroup/system.slice/$RUN_UNIT/cgroup.procs" 2>/dev/null)" ]]
 }
 # A previous arm whose rollback has not run yet: the server rebooted while armed, and the boot
 # unit is queued or waiting for its After= units. A new arm now would snapshot the broken state.
@@ -456,7 +482,7 @@ end_arm() {
 }
 
 restore() { # snapshot-dir
-  local dir=${1:-} tmp p o ufw_active=0 ssh_socket=0 nft_active=0 failed=() changed=() gone
+  local dir=${1:-} tmp p o ufw_active=0 ssh_socket=0 nft_active=0 failed=() changed=() gone not_applied=()
   [[ -n "$dir" && -f "$dir/snapshot.tar" ]] || die "no snapshot found (looked at ${dir:-$STATE/latest})"
   log "restoring SSH/firewall/sudo/PAM config and authorized_keys from $dir"
   local rb
@@ -466,6 +492,10 @@ restore() { # snapshot-dir
   # Record the rollback before touching any file, so disarm can never report "changes kept" after it.
   date +%s > "$STATE/restored-at"
   rm -f "$STATE/restore-partial"
+  if ! stop_run; then
+    log "WARNING: the command started by 'run' could not be stopped; it may change the config again"
+    not_applied+=("the 'run' command is still running")
+  fi
   while read -r p; do
     [[ -n "$p" ]] && [[ -e "$tmp/$p" || -L "$tmp/$p" ]] || continue
     if [[ "$p" != etc/* ]] && ! safe_parent "$p"; then
@@ -513,7 +543,7 @@ restore() { # snapshot-dir
   # shellcheck disable=SC1091
   [[ -f "$dir/meta" ]] && . "$dir/meta"
   date -u +%FT%TZ > "$STATE/last-restore"
-  local partial="" not_applied=()
+  local partial=""
   if ((${#failed[@]})); then
     partial="PARTIAL: NOT restored: ${failed[*]}"
     log "ROLLBACK $partial. Fix these by hand from $dir/snapshot.tar (provider console if SSH is down)"
@@ -624,10 +654,86 @@ restore() { # snapshot-dir
   [[ -z "$partial" ]]
 }
 
+arm() { # minutes ip: caller holds the lock; dies unless the timer is set
+  local min=$1 ip=$2 self dir ip_note boot_note at
+  if is_armed; then
+    die "already armed. Disarm first (re-arming would snapshot a possibly broken state)"
+  fi
+  if restore_running; then
+    die "a rollback is running right now; wait for it to finish ('vps-forge-deadman status')"
+  fi
+  if boot_restore_pending; then
+    die "the previous arm's rollback has not run yet (the server rebooted while armed; $BOOT_UNIT rolls back to $(basename "$(cat "$STATE/armed" 2>/dev/null)")). Wait for it ('vps-forge-deadman status'), or keep the current config with 'vps-forge-deadman disarm'"
+  fi
+  self=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null)
+  [[ -n "$self" && -f "$self" ]] || die "run from an installed file (install -m 755 deadman.sh /usr/local/sbin/vps-forge-deadman), not via a pipe"
+  if [[ -f /var/run/reboot-required ]]; then
+    log "NOTE: a reboot is pending. Don't reboot while armed: the change would be rolled back at boot"
+  fi
+  dir=$(snapshot) || exit 1
+  if [[ -n "$ip" ]]; then
+    echo "$ip" > "$dir/unban-ip" || die "cannot write $dir/unban-ip"
+    ip_note="fail2ban unban on rollback: $ip"
+  else
+    ip_note="no client IP found, pass --ip ADDR to unban it on rollback"
+  fi
+  install -d -m 700 "$STATE/bin" && install -m 700 "$self" "$STATE/bin/deadman.sh" \
+    || die "cannot install $STATE/bin/deadman.sh"
+  # a new arm starts a new session: an older rollback no longer counts
+  rm -f "$STATE/restored-at" "$STATE/restore-partial" && date +%s > "$STATE/armed-at" || die "cannot write $STATE/armed-at"
+  if install_boot_unit "$dir" && echo "$dir" > "$STATE/armed"; then
+    boot_note="a reboot while armed also rolls back"
+  else
+    rm -f "$STATE/armed-at"; remove_boot_unit
+    die "could not install $BOOT_UNIT: a reboot while armed would skip the rollback. NOT armed, change nothing"
+  fi
+  # the arm's identity: the timer and the boot unit roll back only while it names their snapshot
+  echo "$dir" > "$STATE/armed-snapshot" || { rm -f "$STATE/armed-at"; remove_boot_unit; die "cannot write $STATE/armed-snapshot"; }
+  if [[ "$SKIP_SERVICES" == 1 ]]; then
+    log "ARMED (test mode: no timer scheduled, snapshot $(basename "$dir"); $boot_note; $ip_note)"
+    return 0
+  fi
+  systemctl stop "$UNIT.timer" 2>/dev/null; systemctl reset-failed "$UNIT.service" "$UNIT.timer" 2>/dev/null
+  systemd-run --quiet --collect --unit="$UNIT" --description="vps-forge deadman rollback" \
+    --on-active="${min}m" --timer-property=AccuracySec=1s \
+    /bin/bash "$STATE/bin/deadman.sh" restore --armed "$dir" || { rm -f "$STATE/armed-at"; remove_boot_unit; die "systemd-run failed"; }
+  at=$(date -d "+${min} min" +%H:%M:%S 2>/dev/null || echo "in ${min} min")
+  log "ARMED: rollback at $at unless you run 'vps-forge-deadman disarm' (snapshot $(basename "$dir"); $boot_note; $ip_note)"
+}
+check_arm_args() { # sets min and ip
+  if [[ -n "$ip" ]]; then valid_ip "$ip" || die "--ip: not an IP address: $ip"
+  else ip=$(client_ip) || ip=""; fi
+  [[ "$min" =~ ^[0-9]+$ ]] && (( min >= 1 && min <= 120 )) || die "MINUTES must be 1..120"
+  [[ "$SKIP_SERVICES" == 1 || -d /run/systemd/system ]] || die "systemd is not running; cannot schedule a rollback"
+}
+
+# Runs the command in RUN_UNIT and returns its exit status. The command line goes through a file:
+# older systemd-run versions expand $VAR and %x in arguments. The lock is held until the unit is
+# up, so no restore or disarm can slip in between, and is closed for the command itself.
+run_unit() { # command...
+  local f="$STATE/run-argv" v pid rc
+  local -a env=()
+  for v in PATH HOME USER LOGNAME SHELL TERM LANG DEBIAN_FRONTEND SUDO_USER SUDO_UID SUDO_GID SSH_CLIENT SSH_CONNECTION; do
+    [[ -n "${!v:-}" ]] && env+=("$v=${!v}")
+  done
+  printf '%s\0' "$PWD" env "${env[@]}" VPS_FORGE_IN_RUN=1 "$@" > "$f" || die "cannot write $f"
+  systemctl reset-failed "$RUN_UNIT" 2>/dev/null
+  systemd-run --quiet --collect --pipe --wait --unit="$RUN_UNIT" --description="vps-forge deadman: guarded command" \
+    --property=TimeoutStopSec=5 --property=KillMode=control-group \
+    /bin/bash "$STATE/bin/deadman.sh" __exec <&0 9>&- &
+  pid=$!
+  # __exec deletes the file as its first step: from then on the unit is visible to the others
+  while [[ -e "$f" ]] && kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+  exec 9>&-
+  wait "$pid"; rc=$?
+  rm -f "$f"
+  return "$rc"
+}
+
 cmd=${1:-}; shift || true
 case "$cmd" in
   arm)
-    need_root
+    need_root; not_inside_run arm
     min=5 ip=""
     while (($#)); do
       case "$1" in
@@ -636,57 +742,58 @@ case "$cmd" in
         *) min=$1; shift ;;
       esac
     done
-    if [[ -n "$ip" ]]; then valid_ip "$ip" || die "--ip: not an IP address: $ip"
-    else ip=$(client_ip) || ip=""; fi
-    [[ "$min" =~ ^[0-9]+$ ]] && (( min >= 1 && min <= 120 )) || die "MINUTES must be 1..120"
-    [[ "$SKIP_SERVICES" == 1 || -d /run/systemd/system ]] || die "systemd is not running; cannot schedule a rollback"
+    check_arm_args
     lock 10 || die "another vps-forge-deadman command is running; try again"
+    arm "$min" "$ip"
+    ;;
+  run)
+    need_root; not_inside_run run
+    min="" ip=""
+    while (($#)); do
+      case "$1" in
+        --minutes) [[ $# -ge 2 ]] || die "--minutes needs a number"; min=$2; shift 2 ;;
+        --minutes=*) min=${1#--minutes=}; shift ;;
+        --ip) [[ $# -ge 2 ]] || die "--ip needs an address"; ip=$2; shift 2 ;;
+        --ip=*) ip=${1#--ip=}; shift ;;
+        --) shift; break ;;
+        *) die "usage: run [--minutes N] [--ip ADDR] -- COMMAND [ARG...] (the -- is required)" ;;
+      esac
+    done
+    (($#)) || die "usage: run [--minutes N] [--ip ADDR] -- COMMAND [ARG...]"
+    given=$min; min=${min:-5}
+    check_arm_args
+    lock 10 || die "another vps-forge-deadman command is running; the command was NOT started"
+    run_active && die "a command started by 'run' is still going; the new one was NOT started"
     if is_armed; then
-      die "already armed. Disarm first (re-arming would snapshot a possibly broken state)"
-    fi
-    if restore_running; then
-      die "a rollback is running right now; wait for it to finish ('vps-forge-deadman status')"
-    fi
-    if boot_restore_pending; then
-      die "the previous arm's rollback has not run yet (the server rebooted while armed; $BOOT_UNIT rolls back to $(basename "$(cat "$STATE/armed" 2>/dev/null)")). Wait for it ('vps-forge-deadman status'), or keep the current config with 'vps-forge-deadman disarm'"
-    fi
-    self=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null)
-    [[ -n "$self" && -f "$self" ]] || die "run from an installed file (install -m 755 deadman.sh /usr/local/sbin/vps-forge-deadman), not via a pipe"
-    if [[ -f /var/run/reboot-required ]]; then
-      log "NOTE: a reboot is pending. Don't reboot while armed: the change would be rolled back at boot"
-    fi
-    dir=$(snapshot) || exit 1
-    if [[ -n "$ip" ]]; then
-      echo "$ip" > "$dir/unban-ip" || die "cannot write $dir/unban-ip"
-      ip_note="fail2ban unban on rollback: $ip"
+      [[ -z "$given" ]] || die "already armed: --minutes would not apply. Use 'extend $given' first; the command was NOT started"
+      log "already armed: the command runs under the existing timer and snapshot" >&2
     else
-      ip_note="no client IP found, pass --ip ADDR to unban it on rollback"
+      arm "$min" "$ip" >&2
     fi
-    install -d -m 700 "$STATE/bin" && install -m 700 "$self" "$STATE/bin/deadman.sh" \
-      || die "cannot install $STATE/bin/deadman.sh"
-    # a new arm starts a new session: an older rollback no longer counts
-    rm -f "$STATE/restored-at" "$STATE/restore-partial" && date +%s > "$STATE/armed-at" || die "cannot write $STATE/armed-at"
-    if install_boot_unit "$dir" && echo "$dir" > "$STATE/armed"; then
-      boot_note="a reboot while armed also rolls back"
+    if [[ "$SKIP_SERVICES" == 1 ]]; then (umask 022; unset LC_ALL; exec 9>&-; VPS_FORGE_IN_RUN=1 "$@"); rc=$?
+    else run_unit "$@"; rc=$?; fi
+    if rolled_back_since_arm || restore_running; then
+      if restore_running; then report_running; else report_rollback; fi
+      exit 3
+    fi
+    if ((rc)); then
+      echo "deadman: the command FAILED (exit $rc). Still ARMED: fix it, or undo everything now with 'vps-forge-deadman restore'." >&2
     else
-      rm -f "$STATE/armed-at"; remove_boot_unit
-      die "could not install $BOOT_UNIT: a reboot while armed would skip the rollback. NOT armed, change nothing"
+      echo "deadman: the command finished (exit 0). Still ARMED." >&2
     fi
-    # the arm's identity: the timer and the boot unit roll back only while it names their snapshot
-    echo "$dir" > "$STATE/armed-snapshot" || { rm -f "$STATE/armed-at"; remove_boot_unit; die "cannot write $STATE/armed-snapshot"; }
-    if [[ "$SKIP_SERVICES" == 1 ]]; then
-      log "ARMED (test mode: no timer scheduled, snapshot $(basename "$dir"); $boot_note; $ip_note)"
-      exit 0
-    fi
-    systemctl stop "$UNIT.timer" 2>/dev/null; systemctl reset-failed "$UNIT.service" "$UNIT.timer" 2>/dev/null
-    systemd-run --quiet --collect --unit="$UNIT" --description="vps-forge deadman rollback" \
-      --on-active="${min}m" --timer-property=AccuracySec=1s \
-      /bin/bash "$STATE/bin/deadman.sh" restore --armed "$dir" || { rm -f "$STATE/armed-at"; remove_boot_unit; die "systemd-run failed"; }
-    at=$(date -d "+${min} min" +%H:%M:%S 2>/dev/null || echo "in ${min} min")
-    log "ARMED: rollback at $at unless you run 'vps-forge-deadman disarm' (snapshot $(basename "$dir"); $boot_note; $ip_note)"
+    echo "deadman: test from a NEW connection; it keeps the change only if the login works:" >&2
+    echo "  ssh -o ControlPath=none -o BatchMode=yes -p <port> <admin>@<host> 'sudo -n vps-forge-deadman disarm'" >&2
+    exit "$rc"
+    ;;
+  __exec) # internal: the body of RUN_UNIT
+    mapfile -d '' -t argv < "$STATE/run-argv" && rm -f "$STATE/run-argv" && ((${#argv[@]} > 1)) || die "no command to run"
+    umask 022
+    unset LC_ALL
+    cd "${argv[0]}" 2>/dev/null || cd /
+    exec "${argv[@]:1}"
     ;;
   extend)
-    need_root
+    need_root; not_inside_run extend
     min=${1:-}
     [[ "$min" =~ ^[0-9]+$ ]] && (( min >= 1 && min <= 120 )) || die "usage: extend MINUTES (1..120)"
     lock 10 || die "another vps-forge-deadman command is running; NOT extended. Try again"
@@ -713,13 +820,14 @@ case "$cmd" in
     log "EXTENDED: rollback at $at unless you run 'vps-forge-deadman disarm' (snapshot $(basename "$dir"))"
     ;;
   disarm)
-    need_root
+    need_root; not_inside_run disarm
     # a long rollback holds the lock: report it (exit 3) rather than "try again"
     if restore_running; then report_running; exit 3; fi
     lock 30 || die "another vps-forge-deadman command is running; NOT disarmed. Try again"
     # Never stop a running restore: a half-swapped /etc/ssh is worse than either state.
     if rolled_back_since_arm; then report_rollback; exit 3; fi
     if restore_running; then report_running; exit 3; fi
+    run_active && die "the command started by 'run' is still going; NOT disarmed. Wait for it to finish, then test and disarm"
     if is_armed; then
       if [[ "$SKIP_SERVICES" != 1 ]]; then
         systemctl stop "$UNIT.timer" || die "could not stop $UNIT.timer; the rollback may still fire"
@@ -744,6 +852,7 @@ case "$cmd" in
     else
       echo "not armed"
     fi
+    run_active && echo "a command started by 'run' is still going"
     [[ -f "$STATE/armed" ]] && echo "reboot protection: on ($BOOT_UNIT rolls back to $(basename "$(cat "$STATE/armed")") at boot)"
     if rolled_back_since_arm; then
       echo "ROLLED BACK since the last arm (at $(cat "$STATE/last-restore" 2>/dev/null || echo '?')): changes were NOT kept"
@@ -754,7 +863,7 @@ case "$cmd" in
     echo "snapshots:"; find "$STATE" -mindepth 1 -maxdepth 1 -type d -name '20*' -printf '  %f\n' 2>/dev/null | sort
     ;;
   restore)
-    need_root
+    need_root; not_inside_run restore
     if [[ "${1:-}" == --armed ]]; then
       # internal: the timer and the boot unit. Never wait forever: a skipped rollback is a lockout.
       lock 300 || log "WARNING: $STATE/lock still held after 5 minutes; rolling back anyway"
