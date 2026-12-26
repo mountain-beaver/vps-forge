@@ -39,7 +39,7 @@ wait_rolled_back() {
 }
 
 step "start $IMAGE"
-podman run -d --name "$C" --systemd=always --privileged --tmpfs /var/lib/docker -v "$PWD:/src:ro" "$IMAGE" >/dev/null || { bad "podman run"; finish; }
+podman run -d --name "$C" --systemd=always --privileged --tmpfs /var/lib/docker --tmpfs /var/lib/containerd -v "$PWD:/src:ro" "$IMAGE" >/dev/null || { bad "podman run"; finish; }
 booted || { bad "systemd did not come up"; finish; }
 x 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends sudo nftables iptables openssh-client docker.io ufw >/dev/null 2>&1' </dev/null || { bad "apt-get install"; finish; }
 x 'install -m 755 /src/skills/vps-forge/scripts/deadman.sh /usr/local/sbin/vps-forge-deadman
@@ -64,7 +64,7 @@ step "nftables with Docker running"
 q 'systemctl is-active docker && iptables -t nat -S DOCKER' && ok "Docker runs and has its rules" || bad "docker is not running: $(x 'journalctl -u docker --no-pager | tail -5' 2>&1 </dev/null)"
 for flush in "" flush; do
   name="nftables + Docker${flush:+ (flush ruleset)}"
-  nft_conf 'tcp dport 22 accept;' "$flush"; q 'systemctl enable nftables; systemctl restart nftables docker'
+  nft_conf 'tcp dport 22 accept;' "$flush"; q 'systemctl enable nftables; systemctl reset-failed docker nftables; systemctl restart nftables docker'
   login || bad "$name: no login with the good rules"
   q 'vps-forge-deadman arm 5'; nft_conf '' "$flush"
   q 'nft delete table inet vf; nft -f /etc/nftables.conf'; locked "$name"
@@ -72,7 +72,47 @@ for flush in "" flush; do
   back "$name"
   q 'iptables -t nat -S DOCKER' && ok "$name: Docker's rules are present" || bad "$name: Docker's rules are gone"
 done
-q 'systemctl disable --now nftables docker docker.socket; nft flush ruleset; rm /etc/nftables.conf'
+
+step "nftables with Docker: configs that a simple reload gets wrong"
+# A published port of a real container, probed from the client namespace: a DOCKER chain that
+# merely exists proves nothing. The image is one static file, so nothing is pulled.
+x 'apt-get install -y -qq --no-install-recommends busybox-static >/dev/null 2>&1; cd "$(mktemp -d)" && cp /bin/busybox . && tar -c busybox | docker import - vf-web >/dev/null \
+   && docker run -d --name web -p 8080:80 vf-web /busybox httpd -f -p 80 -h / >/dev/null' </dev/null || bad "container setup"
+published() { q 'ip netns exec client timeout 3 bash -c "exec 3<>/dev/tcp/10.9.9.1/8080"'; }
+published && ok "the container's port answers from outside" || bad "published port unreachable before the tests"
+base='type filter hook input priority 0; policy accept; ct state established,related accept; tcp dport 22 accept;'
+nft_case() { # name, risky command
+  login || bad "$1: no login with the good rules"
+  q 'vps-forge-deadman arm 5'; q "$2"; locked "$1"
+  out=$(x 'vps-forge-deadman restore' 2>&1 </dev/null) || bad "$1: restore failed: $(tail -3 <<<"$out")"
+  back "$1"
+  published && ok "$1: the published port still answers" || bad "$1: the published port is dead"
+}
+x "mkdir -p /etc/nftables.d; echo 'include \"/etc/nftables.d/*.nft\"' > /etc/nftables.conf; echo 'table inet vfi { chain input { $base }; }' > /etc/nftables.d/a.nft" </dev/null
+q 'systemctl restart nftables'
+nft_case "drop inserted live, tables come from an include" 'nft insert rule inet vfi input tcp dport 22 drop'
+x "echo 'flush ruleset; table inet vfa { chain input { $base }; }' > /etc/nftables.conf" </dev/null; q 'nft delete table inet vfi; nft -f /etc/nftables.conf; systemctl reset-failed docker; systemctl restart docker; docker start web'; sleep 2
+nft_case "second table on the same line" 'echo "table inet vfa { }; table inet vfb { chain input { type filter hook input priority 0; tcp dport 22 drop; }; }" > /etc/nftables.conf; nft -f /etc/nftables.conf'
+nft_case "Docker's NAT rules emptied" 'iptables -t nat -F DOCKER; iptables -P INPUT DROP; nft insert rule inet vfa input tcp dport 22 drop'
+# a snapshot in the 1.2.0 format does not say whether Docker had rules
+q 'vps-forge-deadman arm 5; sed -i /docker_rules/d /var/lib/vps-forge/deadman/latest/meta; rm -f /var/lib/vps-forge/deadman/latest/ip*tables; nft flush ruleset; vps-forge-deadman restore'
+published && ok "snapshot from 1.2.0: the published port answers after the restore" || bad "snapshot from 1.2.0: the published port is dead"
+
+step "ufw and nftables active together"
+q 'ufw allow 22/tcp; ufw --force enable'
+nft_case "ufw + nftables" 'nft insert rule inet vfa input tcp dport 22 drop'
+q 'ufw status | grep -q "Status: active" && iptables -S ufw-user-input | grep -q "dport 22"' && ok "ufw is active with its rule" || bad "ufw lost its rules"
+q 'ufw --force reset; ufw --force disable; docker rm -f web; systemctl disable --now nftables docker docker.socket; nft flush ruleset; rm -rf /etc/nftables.conf /etc/nftables.d'
+
+step "a chain that INPUT jumped to is gone"
+q 'iptables -N ts-input; iptables -A INPUT -j ts-input; vps-forge-deadman arm 5; iptables -D INPUT -j ts-input; iptables -X ts-input; iptables -P INPUT DROP'; locked "missing chain"
+q 'vps-forge-deadman restore'; back "missing chain"
+
+step "a new blocking table that no config declares is named"
+q 'vps-forge-deadman arm 5; nft "table inet vflive { chain input { type filter hook input priority 0; tcp dport 22 drop; }; }"'
+out=$(x 'vps-forge-deadman restore' 2>&1 </dev/null); rc=$?
+[[ $rc != 0 && "$out" == *"inet vflive"* ]] && ok "PARTIAL names the table" || bad "live table: rc=$rc $(tail -3 <<<"$out")"
+q 'nft delete table inet vflive'
 
 step "a service that does not come back is reported"
 q 'vps-forge-deadman arm 5; mkdir -p /run/systemd/system/ssh.service.d; printf "[Service]\nExecStart=\nExecStart=/bin/false\n" > /run/systemd/system/ssh.service.d/x.conf'
@@ -105,6 +145,18 @@ x "timeout 3 $CLIENT 'sudo vps-forge-deadman run -- bash -c \"for i in 1 2 3 4 5
 sleep 6
 q 'test -s /root/finished' && ok "the command finished without its session" || bad "the command died with the session"
 q 'vps-forge-deadman disarm'
+# without the ignored echo errors of bash: a program that dies when its output is gone
+x "timeout 3 $CLIENT 'sudo vps-forge-deadman run -- perl -e \"\\$|=1; for (1..6) { print qq(x) or die; sleep 1 } open F, q(>/root/finished2); print F 1\"'" </dev/null >/dev/null 2>&1
+sleep 6
+q 'test -s /root/finished2' && ok "a command that checks its output survives, too" || bad "lost output killed the command"
+q 'vps-forge-deadman disarm'
+x "(echo 'touch /root/half'; sleep 30; echo 'touch /root/whole') | timeout 3 $CLIENT 'sudo vps-forge-deadman run -- bash -s'" </dev/null >/dev/null 2>&1
+sleep 2
+q 'test ! -e /root/half' && ok "half a script (session dropped while sending) is not run" || bad "a truncated script was run"
+q 'vps-forge-deadman disarm'
+[[ "$(printf 'echo one\necho two\n' | x 'vps-forge-deadman run -- bash -s' 2>/dev/null)" == $'one\ntwo' ]] && ok "a complete script on stdin runs" || bad "script on stdin"
+q 'for i in 1 2 3 4 5 6 7 8; do vps-forge-deadman run -- true || exit 1; done' && ok "8 runs in a row" || bad "back-to-back runs interfere"
+q 'vps-forge-deadman disarm'; q 'test -z "$(ls -A /run/vps-forge-deadman)"' && ok "no arguments left on disk" || bad "leftovers in /run/vps-forge-deadman"
 
 step "run: a rollback stops a command that keeps rewriting the config"
 podman exec "$C" vps-forge-deadman run -- bash -c 'trap "" TERM
@@ -120,8 +172,12 @@ step "races: restore, extend and disarm at the same moment"
 wrong=0
 for i in 1 2 3 4 5 6; do
   q 'vps-forge-deadman arm 5; echo "MaxAuthTries 5" > /etc/ssh/sshd_config.d/40-race.conf'
-  podman exec "$C" vps-forge-deadman restore >/dev/null 2>&1 & podman exec "$C" vps-forge-deadman extend 7 >/dev/null 2>&1 &
-  podman exec "$C" vps-forge-deadman disarm >/dev/null 2>&1; rc=$?; wait
+  since=$(x 'date +%s.%N' </dev/null)
+  podman exec "$C" vps-forge-deadman restore >/dev/null 2>&1 & pr=$!; podman exec "$C" vps-forge-deadman extend 7 >/dev/null 2>&1 &
+  podman exec "$C" vps-forge-deadman disarm >/dev/null 2>&1; rc=$?; wait "$pr" || wrong=1; wait
+  # exit 0 is only right when the disarm came first in the log
+  first=$(x "journalctl -t vps-forge-deadman -o cat --since @$since | grep -m1 -oE '^(disarmed|restoring)'" </dev/null)
+  [[ $rc == 0 && $first != disarmed ]] && wrong=1
   if q 'test -e /etc/ssh/sshd_config.d/40-race.conf'; then kept=1; else kept=0; fi
   # "changes kept" may only be reported when no restore ran before it; a later manual restore still wins
   [[ $rc == 3 && $kept == 1 ]] && wrong=1

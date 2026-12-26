@@ -27,7 +27,7 @@
    ssh host 'sudo vps-forge-deadman run -- ufw --force enable'
    ssh host 'sudo vps-forge-deadman run --minutes 10 -- bash -s' < change.sh
    ```
-   - The command runs in its own systemd service: a dropped SSH session doesn't stop it, and a rollback stops it with all its children before it restores files. Anything the command starts through systemd itself (`systemd-run`, `at`) is outside that.
+   - The command runs in its own systemd service: a dropped SSH session doesn't stop it (a script on stdin is received completely before anything is armed), and a rollback stops it with all its children before it restores files. Anything the command starts through systemd itself (`systemd-run`, `at`) is outside that.
    - The exit status is the command's own, or 3 when a rollback ran meanwhile. Success and failure both leave the timer armed: test from a new connection, then disarm. A second `run` while armed uses the same timer and snapshot.
    - When Docker's firewall rules were wiped during the window (`flush ruleset`), the rollback restarts Docker to bring published ports back, which restarts the containers unless `live-restore` is on.
 

@@ -3,8 +3,8 @@
 ## Unreleased
 
 ### Dead-man switch
-- **The rollback restores access with Docker running.** It put `/etc/nftables.conf` (or `/etc/iptables`) back but did not load it while Docker ran, and still printed `restore complete`, so SSH stayed locked. It now replaces the tables the config declares, and restarts Docker only when Docker's own rules were wiped.
-- **Live iptables changes are undone.** `iptables -P INPUT DROP` changes no file and survived every rollback. The policy and rules of INPUT and OUTPUT are now saved at arm and put back.
+- **The rollback restores access with Docker running.** It put `/etc/nftables.conf` (or `/etc/iptables`) back but did not load it while Docker ran, and still printed `restore complete`, so SSH stayed locked. It now replaces every table that the old or the new config declares, includes counted, also when ufw is active, and restarts Docker only when the rules behind its published ports are gone. A new blocking table that no config declares is named and makes the rollback `PARTIAL`.
+- **Live iptables changes are undone.** `iptables -P INPUT DROP` changes no file and survived every rollback. The policy and rules of INPUT and OUTPUT are now saved at arm and put back, also when a chain they jumped to no longer exists.
 - **ssh starts again after a restart loop.** systemd's start limit could refuse the restored, valid config.
 - **A service that does not come back is reported.** A failed ssh, ufw, nftables or iptables step now makes the rollback `PARTIAL` in the log, in `status` and in the exit code.
 - **A power loss during the rollback no longer skips the rest of it.** The boot unit stays until the last step.
