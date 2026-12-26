@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Audit
+- **Severity registry and A-F grading.** Every check ID in `audit.sh` is registered with a severity (`critical` 8, `high` 4, `medium` 2, `low` 1, `info` 0), an optional grade cap on `FAIL`, and a guardrail flag (guardrail `PASS` does not inflate the score; `WARN`/`FAIL` adds weight only to the denominator). Repeated IDs count once by worst status. Final grade is the worse of the score threshold (`A` >= 90 with zero `FAIL`, `B` >= 75, `C` >= 60, `D` >= 40, else `F`) and any triggered cap.
+- **Confirmed-only F caps and honest heuristics.** Cap `F` applies only to confirmed critical findings: empty password in `/etc/shadow`, extra UID 0, root SSH login with passwords effectively enabled, an SSH allowlist matching zero login accounts, or a database / DB admin panel published publicly via Docker (`exposure.docker_db`). Missing firewall, open public IPv6, missing unattended-upgrades, password SSH, unsupported EOL OS, and compromise heuristics (including non-empty `/etc/ld.so.preload`, phrased with "investigate" rather than claiming proven compromise) cap at `D`. Other public Docker ports cap at `C`.
+- **Docker port and `DOCKER-USER` accuracy.** Database and DB admin panel detection checks both host and container ports with protocol awareness (so `443->5432/tcp` is caught as a database, while UDP game ports are not). Non-drop rules in `DOCKER-USER` no longer downgrade `FAIL`; even with `DROP`/`REJECT` rules present, `audit.sh` warns that filtering of those ports is not verified.
+- **Nuanced SSH, PaaS, coverage, provider firewall, and backups.** `PermitRootLogin yes` with password and keyboard-interactive login disabled is `WARN`, not a root-password `FAIL`. Auto-detected deploy panels (Coolify, Dokploy, CapRover, Kamal, Dokku) or `--profile=paas` accept key-only root login and known panel ports without false `FAIL`s. Unprivileged runs report `grade: "incomplete"` while still surfacing triggered `D` or `F` caps; unknown critical checks on root runs prevent grade `A`; container-inapplicable checks stay out of scoring. `--provider-firewall` prints `"declared, not verified"` without raising the grade. Backups emit `backups.job` ("job found") and `backups.restore` ("restore verified: no") separately.
+- **Shareable summary cards (`--share`, `--share=md`).** Outputs only the tool name and version, OS family and major version, grade (`A`-`F` or `incomplete`), UTC date, and project link, with no score, counts, sections, IDs, cap reasons, hostnames, IPs, users, ports, or containers. Normal output ends with a `--share` hint.
+- **JSON schema 1.3 and check documentation.** `audit.sh --json` preserves all existing fields and adds `schema_version`, `grade`, `grade_cap`, `grade_cap_by`, `coverage`, `provider_firewall_declared`, `profile`, and per-check `severity`, documented in `docs/schemas/audit.schema.json`. Added `docs/checks/<id>.md` pages for all `critical` and `high` checks and short doc links in human output on `FAIL`/`WARN`.
+
+### Tests
+- Added `tests/audit-unit.sh` (run by `make test`) validating registry-code-docs synchronization, `audit.schema.json`, scoring/capping math, PaaS/Docker/SSH/provider-firewall rules, and `--share` zero-leak byte-for-byte determinism.
+- Expanded `tests/audit-scenarios.sh` with exact expected grades and caps across all new scenarios and strengthened the read-only check in `tests/audit-scenarios.sh` and `tests/audit-systemd.sh` to verify file modes, owners, and symlinks across all new flags.
+
 ## 1.2.0 (2026-11-14)
 
 ### Distribution

@@ -162,12 +162,21 @@ run_audit ufw-not-at-boot
 expect ufw-not-at-boot firewall.boot WARN
 # Read-only on a real system: units, nft, iptables-nft, ip6tables, fail2ban, ufw, sshd -t.
 systemctl start fail2ban; sleep 2
-snap() { find /etc /var/lib /var/cache/apt /root -xdev -type f -print0 2>/dev/null | xargs -0 -r sha256sum 2>/dev/null | sort; nft list ruleset; }
+snap() {
+  find /etc /var/lib /var/cache/apt /root -xdev -type f -print0 2>/dev/null | xargs -0 -r sha256sum 2>/dev/null | sort
+  find /etc /var/lib /var/cache/apt /root -xdev -printf '%y %m %u:%g %p -> %l\n' 2>/dev/null | sort
+  nft list ruleset
+}
 before=$(mktemp); after=$(mktemp)
 snap > "$before"
-bash "$AUDIT" >/dev/null 2>&1; bash "$AUDIT" --json >/dev/null 2>&1
+bash "$AUDIT" >/dev/null 2>&1
+bash "$AUDIT" --json >/dev/null 2>&1
+bash "$AUDIT" --share >/dev/null 2>&1
+bash "$AUDIT" --share=md >/dev/null 2>&1
+bash "$AUDIT" --provider-firewall >/dev/null 2>&1
+bash "$AUDIT" --profile=paas >/dev/null 2>&1
 snap > "$after"
-if diff -q "$before" "$after" >/dev/null; then ok "read-only: no file or nft table changed"
+if diff -q "$before" "$after" >/dev/null; then ok "read-only: no file, mode, symlink or nft table changed"
 else bad "read-only: audit.sh changed: $(diff "$before" "$after" | grep '^[<>]' | head -n 5 | paste -sd'|' -)"; fi
 systemctl stop fail2ban
 ufw --force disable >/dev/null; nft flush ruleset
