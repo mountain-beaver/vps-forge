@@ -1,6 +1,6 @@
 <p align="center"><sub><a href="README.md">English</a> · <b>简体中文</b> · <a href="README.ja.md">日本語</a> · <a href="README.ru.md">Русский</a></sub></p>
 
-<!-- translation of README.md, source sha256: 5fc855baacc9 -->
+<!-- translation of README.md, source sha256: bef966b914bf -->
 
 # vps-forge
 
@@ -17,10 +17,20 @@ npx skills add \
 
 <!-- audit-example:start -->
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.2.0/skills/vps-forge/scripts/audit.sh
+curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.3.0/skills/vps-forge/scripts/audit.sh
 less audit.sh          # 以 root 运行任何东西之前先通读一遍
 sudo bash audit.sh     # 只读；加 --json 输出机器可读的结果
 ```
+
+```text
+EXPOSURE
+  FAIL  exposure.docker_db  container 'db' publishes 0.0.0.0:5432->5432/tcp … on all
+        interfaces (database or DB admin panel); Docker bypasses ufw. …
+…
+Grade: F (capped at F by exposure.docker_db) · Score: 54/100
+```
+
+测试虚拟机的输出节选：Ubuntu 24.04，Postgres 容器端口对外公开。加上 `--share` 可生成仅含操作系统、评级和日期的卡片。[评级说明](docs/guide.md#grades)
 <!-- audit-example:end -->
 
 ## 新的 SSH 登录被拒绝怎么办？
@@ -43,7 +53,7 @@ sudo bash audit.sh     # 只读；加 --json 输出机器可读的结果
   <img src="docs/assets/bans-light.svg" width="100%" alt="每格代表一次运行，按结果分组。未使用技能时管理员 IP 被封禁 7 次，使用后为 0 次。">
 </picture></p>
 
-**未使用技能时为 60 次中 7 次，使用后为 60 次中 0 次。两组均未失去访问权限。** 测试在真实虚拟机上运行 Claude Opus 5.5，对比了不使用技能和使用预发布版技能的情况。1.2.0 版尚未参加这项测试。
+**未使用技能时为 60 次中 7 次，使用后为 60 次中 0 次。两组均未失去访问权限。** 测试在真实虚拟机上运行 Claude Opus 5.5，对比了不使用技能和使用预发布版技能的情况。已发布的版本均未参加这项测试。
 
 评分程序由技能作者编写。总分差距中约 70% 来自与技能默认设置一致的检查项。
 

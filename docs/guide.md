@@ -62,7 +62,7 @@ The full list of about 80 agents is in the installer's [agent table](https://git
 gh skill install mountain-beaver/vps-forge vps-forge --agent cursor --scope user
 ```
 
-`--agent` takes names such as `claude-code`, `codex`, `cursor`, `github-copilot`, `gemini-cli` and `opencode`; `gh skill install --help` lists them all. Pin a release with `--pin v1.2.0`, or name it with the skill: `vps-forge@v1.2.0`.
+`--agent` takes names such as `claude-code`, `codex`, `cursor`, `github-copilot`, `gemini-cli` and `opencode`; `gh skill install --help` lists them all. Pin a release with `--pin v1.3.0`, or name it with the skill: `vps-forge@v1.3.0`.
 </details>
 
 <details>
@@ -135,7 +135,7 @@ It can't undo what lives outside the server: a firewall in your provider's panel
 **Don't trust it? Break it.** The switch is a plain bash script, so you can try it without any agent. On a throwaway server, logged in as a user with sudo, keep this session open and run:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.2.0/skills/vps-forge/scripts/deadman.sh
+curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.3.0/skills/vps-forge/scripts/deadman.sh
 less deadman.sh                                                       # read it before running it as root
 sudo install -m 755 deadman.sh /usr/local/sbin/vps-forge-deadman
 sudo vps-forge-deadman arm 1                                          # roll back in one minute
@@ -155,6 +155,25 @@ More rules the skill follows:
   - cloud-init's `50-cloud-init.conf` silently re-enables passwords over a `99-` drop-in, because sshd keeps the first value it reads;
   - fail2ban finds no logs on Debian 12+, which has no `auth.log`;
   - Docker publishes ports straight past ufw.
+
+## Grades
+
+`audit.sh` ends with a grade from A to F. It is the worse of two values:
+
+- **The score.** Every check has a weight (critical 8, high 4, medium 2, low 1). A pass earns all of it, a warning a quarter, a failure nothing. A needs 90 and no failure, B 75, C 60, D 40.
+- **The cap.** One serious finding limits the grade, whatever the score:
+
+| Cap | Findings |
+|---|---|
+| F | an account with an empty password, a second UID 0 account, root login with a password, an SSH allowlist that matches nobody, a database or its admin panel published through Docker |
+| D | no firewall, no automatic security updates, SSH password login, an unsupported OS, signs of a compromise that need a look |
+| C | any other Docker port published to the internet |
+
+The last lines of the output name the check behind a cap, and [docs/checks](checks) explains each critical and high check. Without root the grade is `incomplete`.
+
+A grade describes the settings the script can read from inside the server. It is not a penetration test: it can't see a provider firewall, application bugs or whether a backup restores. `--provider-firewall` records that you have one, without raising the grade.
+
+`--share` (or `--share=md`) prints a card with the OS, the grade and the date, and no reason, host name, address or port.
 
 ## FAQ
 
@@ -241,7 +260,7 @@ No. The skill and its scripts have no telemetry. Alerts go only to the ntfy topi
 Yes. `audit.sh` is a standalone, read-only audit:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.2.0/skills/vps-forge/scripts/audit.sh
+curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.3.0/skills/vps-forge/scripts/audit.sh
 less audit.sh          # read it before running anything as root
 sudo bash audit.sh     # read-only; --json for machine output
 ```

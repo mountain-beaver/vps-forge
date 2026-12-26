@@ -1,6 +1,6 @@
 <p align="center"><sub><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <b>日本語</b> · <a href="README.ru.md">Русский</a></sub></p>
 
-<!-- translation of README.md, source sha256: 5fc855baacc9 -->
+<!-- translation of README.md, source sha256: bef966b914bf -->
 
 # vps-forge
 
@@ -17,10 +17,20 @@ npx skills add \
 
 <!-- audit-example:start -->
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.2.0/skills/vps-forge/scripts/audit.sh
+curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.3.0/skills/vps-forge/scripts/audit.sh
 less audit.sh          # root で何かを実行する前に中身を読む
 sudo bash audit.sh     # 読み取り専用。--json で機械可読な出力
 ```
+
+```text
+EXPOSURE
+  FAIL  exposure.docker_db  container 'db' publishes 0.0.0.0:5432->5432/tcp … on all
+        interfaces (database or DB admin panel); Docker bypasses ufw. …
+…
+Grade: F (capped at F by exposure.docker_db) · Score: 54/100
+```
+
+テスト用 VM の出力の抜粋です（Ubuntu 24.04、Postgres コンテナを外部に公開）。`--share` を付けると、OS、評価、日付だけのカードを出力します。[評価の意味](docs/guide.md#grades)
 <!-- audit-example:end -->
 
 ## 新しい SSH 接続でログインできなかったら？
@@ -43,7 +53,7 @@ SSH、ファイアウォール、sudo、PAM の設定を変更する前に、エ
   <img src="docs/assets/bans-light.svg" width="100%" alt="各マスは結果別に並べた 1 回の試行です。管理者 IP のブロックはスキルなしで 7 回、ありで 0 回でした。">
 </picture></p>
 
-**スキルなしで 60 回中 7 回、ありで 60 回中 0 回。どちらのグループでもアクセスを失った例はありません。** 実際の仮想マシンで Claude Opus 5.5 を使い、リリース前のスキルの有無を比較しました。バージョン 1.2.0 は未測定です。
+**スキルなしで 60 回中 7 回、ありで 60 回中 0 回。どちらのグループでもアクセスを失った例はありません。** 実際の仮想マシンで Claude Opus 5.5 を使い、リリース前のスキルの有無を比較しました。リリース済みのバージョンは未測定です。
 
 採点プログラムはスキルの作者が作成しました。総合点の差の約 70% は、スキルの既定値に合致する検査項目によるものです。
 

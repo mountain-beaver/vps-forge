@@ -1,0 +1,5 @@
+{
+  "name": "vps-forge",
+  "version": "1.3.0",
+  "description": "Set up, harden, audit and polish a Debian/Ubuntu VPS without ever losing access: SSH, firewall, fail2ban, updates, Docker, Caddy/TLS, VPN, restic backups, phone alerts and a verified score. On RHEL-family servers, Kubernetes nodes and hypervisor hosts it stops and explains why."
+}

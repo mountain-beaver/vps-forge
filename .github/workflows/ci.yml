@@ -40,6 +40,8 @@ jobs:
       # Rootful podman: Ubuntu 24.04 restricts unprivileged user namespaces.
       - name: Dead-man switch (timer rollback, reboot while armed, locking, ufw, fail2ban)
         run: sudo -E bash tests/deadman-systemd.sh
+      - name: Rollback judged by logins from outside (Docker, live iptables, run, power loss)
+        run: sudo -E bash tests/deadman-external.sh
       - name: audit.sh checks that need systemd
         run: sudo -E bash tests/audit-systemd.sh
 

@@ -1,6 +1,6 @@
 <p align="center"><sub><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <b>Русский</b></sub></p>
 
-<!-- translation of README.md, source sha256: 5fc855baacc9 -->
+<!-- translation of README.md, source sha256: bef966b914bf -->
 
 # vps-forge
 
@@ -17,10 +17,20 @@ npx skills add \
 
 <!-- audit-example:start -->
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.2.0/skills/vps-forge/scripts/audit.sh
+curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.3.0/skills/vps-forge/scripts/audit.sh
 less audit.sh          # прочитайте, прежде чем запускать что-либо от root
 sudo bash audit.sh     # только чтение; --json для машинного вывода
 ```
+
+```text
+EXPOSURE
+  FAIL  exposure.docker_db  container 'db' publishes 0.0.0.0:5432->5432/tcp … on all
+        interfaces (database or DB admin panel); Docker bypasses ufw. …
+…
+Grade: F (capped at F by exposure.docker_db) · Score: 54/100
+```
+
+Фрагмент с тестовой машины: Ubuntu 24.04 с открытым наружу контейнером Postgres. `--share` выводит карточку, где есть только ОС, оценка и дата. [Что означают оценки](docs/guide.md#grades)
 <!-- audit-example:end -->
 
 ## Что произойдёт, если SSH отклонит новый вход?
@@ -43,7 +53,7 @@ sudo bash audit.sh     # только чтение; --json для машинно
   <img src="docs/assets/bans-light.svg" width="100%" alt="Каждый квадрат обозначает прогон. Блокировок IP администратора без навыка семь, с навыком ни одной.">
 </picture></p>
 
-**Без навыка в 7 из 60 прогонов, с навыком в 0 из 60. Доступ сохранился в обеих группах.** На реальных виртуальных машинах сравнивали Claude Opus 5.5 без навыка и с его дорелизной версией. Версию 1.2.0 не тестировали в этом бенчмарке.
+**Без навыка в 7 из 60 прогонов, с навыком в 0 из 60. Доступ сохранился в обеих группах.** На реальных виртуальных машинах сравнивали Claude Opus 5.5 без навыка и с его дорелизной версией. Выпущенные версии в этом бенчмарке не тестировали.
 
 Проверяющую программу написал автор навыка. Около 70% разницы итоговых оценок дают проверки, совпадающие с настройками навыка по умолчанию.
 

@@ -165,7 +165,7 @@ systemctl start fail2ban; sleep 2
 snap() {
   find /etc /var/lib /var/cache/apt /root -xdev -type f -print0 2>/dev/null | xargs -0 -r sha256sum 2>/dev/null | sort
   find /etc /var/lib /var/cache/apt /root -xdev -printf '%y %m %u:%g %p -> %l\n' 2>/dev/null | sort
-  nft list ruleset
+  nft -s list ruleset   # -s: packet counters are not config
 }
 before=$(mktemp); after=$(mktemp)
 snap > "$before"

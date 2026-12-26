@@ -40,7 +40,8 @@ wait_rolled_back() { # seconds
 
 step "start $IMAGE"
 # SYS_PTRACE: root on a real server has it, and client-ip needs it to read sudo's environment.
-podman run -d --name "$C" --systemd=always --cap-add NET_ADMIN --cap-add SYS_PTRACE -v "$PWD:/src:ro" "$IMAGE" >/dev/null || { bad "podman run"; finish; }
+# AUDIT_CONTROL: under rootful podman pam_loginuid refuses every SSH session without it.
+podman run -d --name "$C" --systemd=always --cap-add NET_ADMIN --cap-add SYS_PTRACE --cap-add AUDIT_CONTROL -v "$PWD:/src:ro" "$IMAGE" >/dev/null || { bad "podman run"; finish; }
 booted || { bad "systemd did not come up"; finish; }
 x 'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends sudo nftables openssh-client >/dev/null 2>&1' \
   || { bad "apt-get install sudo nftables openssh-client"; finish; }

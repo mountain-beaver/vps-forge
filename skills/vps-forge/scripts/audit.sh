@@ -11,7 +11,7 @@
 set -uo pipefail
 export LC_ALL=C
 
-VERSION="1.2.0"
+VERSION="1.3.0"
 SCHEMA_VERSION="1.3"
 REPO_URL="https://github.com/mountain-beaver/vps-forge"
 JSON=0

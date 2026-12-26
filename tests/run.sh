@@ -309,7 +309,7 @@ echo "== external-check verdicts (stubbed ssh/curl/openssl)"
 external_check_tests
 
 echo "== JSON / YAML"
-for f in .claude-plugin/marketplace.json .claude-plugin/plugin.json "$SKILL/assets/docker/daemon.json" evals/*/files/*.json; do
+for f in .claude-plugin/marketplace.json .claude-plugin/plugin.json plugin.json gemini-extension.json "$SKILL/assets/docker/daemon.json" evals/*/files/*.json; do
   python3 -m json.tool "$f" >/dev/null && ok "$f" || bad "$f"
 done
 python3 - "$SKILL" <<'PY' && ok "yaml + evals + SKILL.md frontmatter" || bad "yaml + evals + SKILL.md frontmatter"
@@ -403,6 +403,12 @@ released = re.findall(r"^## (\d+\.\d+\.\d+)", open("CHANGELOG.md").read(), re.M)
 audit = re.search(r'^VERSION="([^"]+)"', open(f"{skill}/scripts/audit.sh").read(), re.M).group(1)
 fm = re.match(r"^---\n(.*?)\n---\n", open(f"{skill}/SKILL.md").read(), re.S)
 meta = str((yaml.safe_load(fm.group(1)).get("metadata") or {}).get("version")) if fm else None
+# plugin.json (Agent Plugins: Cursor, Codex) and gemini-extension.json repeat the Claude manifest
+claude = json.load(open(".claude-plugin/plugin.json"))
+for f in ("plugin.json", "gemini-extension.json"):
+    other = json.load(open(f))
+    for k in ("name", "version", "description"):
+        assert other[k] == claude[k], f"{f}: {k} differs from .claude-plugin/plugin.json"
 assert released and released[0] == plugin == audit == meta, \
     f"plugin.json {plugin}, CHANGELOG {released[:1]}, audit.sh {audit}, SKILL.md metadata.version {meta}"
 PY

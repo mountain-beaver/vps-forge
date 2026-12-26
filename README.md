@@ -15,10 +15,20 @@ npx skills add \
 
 <!-- audit-example:start -->
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.2.0/skills/vps-forge/scripts/audit.sh
+curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.3.0/skills/vps-forge/scripts/audit.sh
 less audit.sh          # read it before running anything as root
 sudo bash audit.sh     # read-only; --json for machine output
 ```
+
+```text
+EXPOSURE
+  FAIL  exposure.docker_db  container 'db' publishes 0.0.0.0:5432->5432/tcp … on all
+        interfaces (database or DB admin panel); Docker bypasses ufw. …
+…
+Grade: F (capped at F by exposure.docker_db) · Score: 54/100
+```
+
+Excerpt from a test VM: Ubuntu 24.04 with a published Postgres container. Add `--share` for a card with only the OS, grade and date. [What the grades mean](docs/guide.md#grades)
 <!-- audit-example:end -->
 
 ## What if SSH refuses a new login?
@@ -41,7 +51,7 @@ Before editing SSH, firewall rules, sudo or PAM, the agent saves the configurati
   <img src="docs/assets/bans-light.svg" width="100%" alt="Each square is a run, grouped by outcome. Seven admin IP bans without the skill and none with it.">
 </picture></p>
 
-**7 of 60 runs without the skill, 0 of 60 with it. Neither group lost access.** Claude Opus 5.5 ran on real VMs with and without a pre-release build. Version 1.2.0 has not been benchmarked.
+**7 of 60 runs without the skill, 0 of 60 with it. Neither group lost access.** Claude Opus 5.5 ran on real VMs with and without a pre-release build. No released version has been benchmarked.
 
 The author wrote the judge. Checks matching the skill’s defaults account for about 70% of the overall score gap.
 
