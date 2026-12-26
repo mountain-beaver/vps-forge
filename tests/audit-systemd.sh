@@ -162,7 +162,7 @@ run_audit ufw-not-at-boot
 expect ufw-not-at-boot firewall.boot WARN
 # Read-only on a real system: units, nft, iptables-nft, ip6tables, fail2ban, ufw, sshd -t.
 systemctl start fail2ban; sleep 2
-snap() { find /etc /var/lib /var/cache/apt /root -xdev -type f -print0 2>/dev/null | xargs -0 -r sha256sum 2>/dev/null | sort; nft list ruleset; }
+snap() { find /etc /var/lib /var/cache/apt /root -xdev -type f -print0 2>/dev/null | xargs -0 -r sha256sum 2>/dev/null | sort; nft -s list ruleset; }   # -s: packet counters are not config
 before=$(mktemp); after=$(mktemp)
 snap > "$before"
 bash "$AUDIT" >/dev/null 2>&1; bash "$AUDIT" --json >/dev/null 2>&1

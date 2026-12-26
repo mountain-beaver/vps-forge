@@ -570,6 +570,9 @@ restore() { # snapshot-dir
   if grep -qE '^ssh\.socket (disabled|masked)' "$dir/units" 2>/dev/null && systemctl is-active --quiet ssh.socket 2>/dev/null; then
     systemctl stop ssh.socket && log "ssh.socket stopped (it was not enabled at snapshot time)"
   fi
+  # Repeated failed starts (a broken config, a restart loop) leave ssh in "start-limit-hit", and
+  # systemd then refuses the start below even though the config is good again.
+  systemctl reset-failed ssh.service ssh.socket 2>/dev/null
   if sshd -t 2>/dev/null || /usr/sbin/sshd -t 2>/dev/null; then
     if [[ "$ssh_socket" == 1 ]] || systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
       systemctl restart ssh.socket && log "ssh.socket restarted"

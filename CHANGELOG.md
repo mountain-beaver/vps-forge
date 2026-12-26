@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Dead-man switch
+- **The rollback restores access with Docker running.** It put `/etc/nftables.conf` (or `/etc/iptables`) back but did not load it while Docker ran, and still printed `restore complete`, so SSH stayed locked. It now replaces the tables the config declares, and restarts Docker only when Docker's own rules were wiped.
+- **Live iptables changes are undone.** `iptables -P INPUT DROP` changes no file and survived every rollback. The policy and rules of INPUT and OUTPUT are now saved at arm and put back.
+- **ssh starts again after a restart loop.** systemd's start limit could refuse the restored, valid config.
+- **A service that does not come back is reported.** A failed ssh, ufw, nftables or iptables step now makes the rollback `PARTIAL` in the log, in `status` and in the exit code.
+- **A power loss during the rollback no longer skips the rest of it.** The boot unit stays until the last step.
+- **`arm` refuses when it can't install the boot-time rollback,** instead of continuing with a warning.
+- **`vps-forge-deadman run -- COMMAND`** arms and runs a change in its own systemd service. It survives a dropped SSH session, a rollback stops it before restoring files, and it never disarms.
+- All of this is tested with logins from a separate network namespace (`make deadman-external`).
+
 ## 1.2.0 (2026-11-14)
 
 ### Distribution
