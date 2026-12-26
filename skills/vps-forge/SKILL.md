@@ -1,6 +1,6 @@
 ---
 name: vps-forge
-description: Set up, harden, audit and polish a Linux VPS (Debian/Ubuntu) to production grade without ever losing access. Use this skill whenever the user mentions a VPS, VDS, cloud server, droplet, Hetzner/DigitalOcean/Vultr/Linode/OVH/Oracle/AWS EC2/Lightsail box (x86/ARM), a "fresh server", "secure/harden/lock down my server", SSH hardening, ufw, fail2ban, "set up Docker/Caddy/nginx on my server", preparing a server for Coolify, Dokploy, CapRover or Kamal, server backups or monitoring, asks to audit or check an existing server, or shares a server audit or scan report (Lynis, ssh-audit) — even if they don't say "harden". Covers SSH keys and crypto, firewall, fail2ban/CrowdSec, automatic security updates, kernel hardening, Docker, Caddy/nginx TLS, WireGuard/Tailscale, restic backups, phone alerts, monitoring and a verified score. Also load it on RHEL/Fedora-family servers, Kubernetes nodes (k3s, kubeadm) and Proxmox or other hypervisors, where it stops and says why. Not for hosting without root or the user's desktop.
+description: Set up, harden, audit and polish a Linux VPS (Debian/Ubuntu) to production grade without ever losing access. Use this skill whenever the user mentions a VPS, VDS, cloud server, droplet, Hetzner/DigitalOcean/Vultr/Linode/OVH/Oracle/AWS EC2/Lightsail box (x86/ARM), a "fresh server", "secure/harden/lock down my server", SSH hardening, ufw, fail2ban, "set up Docker/Caddy/nginx on my server", preparing a server for Coolify, Dokploy, CapRover or Kamal, server backups or monitoring, asks to audit or check an existing server, or shares a server audit or scan report (Lynis, ssh-audit) - even if they don't say "harden". Covers SSH keys and crypto, firewall, fail2ban/CrowdSec, automatic security updates, kernel hardening, Docker, Caddy/nginx TLS, WireGuard/Tailscale, restic backups, phone alerts, monitoring and a graded audit. Also load it on RHEL/Fedora-family servers, Kubernetes nodes (k3s, kubeadm) and Proxmox or other hypervisors, where it stops and says why. Not for hosting without root or the user's desktop.
 license: MIT
 metadata:
   version: "1.2.0"
@@ -68,7 +68,7 @@ Create a task list from the phases below, trimmed to the chosen profile and leve
 
 | # | Phase | Read | Key outcome |
 |---|---|---|---|
-| 0 | Recon | `scripts/audit.sh` | Facts, a baseline score, and red flags spotted before any change. `/var/lib/vps-forge/progress.log` exists: an earlier run stopped. Re-check that each phase it lists as done really is (audit, `sshd -T`, `ufw status`), then resume at the first phase not done. Stop on a Kubernetes node, a hypervisor host or a non-Debian/Ubuntu system (distro-notes.md). Coolify, Dokploy, CapRover, Kamal or Dokku found or planned: read `references/paas.md` before phase 3 |
+| 0 | Recon | `scripts/audit.sh` | Facts, a baseline grade/score, and red flags spotted before any change. `/var/lib/vps-forge/progress.log` exists: an earlier run stopped. Re-check that each phase it lists as done really is (audit, `sshd -T`, `ufw status`), then resume at the first phase not done. Stop on a Kubernetes node, a hypervisor host or a non-Debian/Ubuntu system (distro-notes.md). Coolify, Dokploy, CapRover, Kamal or Dokku found or planned: read `references/paas.md` before phase 3 |
 | 1 | Safety net | `references/base.md` §Safety net, `references/providers.md` | Provider snapshot, console known, etckeeper on, deadman installed |
 | 2 | Base system | `references/base.md` | Non-interactive full upgrade, unattended security updates, time sync, swap, journald limits, hostname that survives reboots |
 | 3 | Admin user & SSH | `references/ssh.md` | Admin user with a key, sudo policy chosen, root login and passwords off, modern crypto, verified from a new session |
@@ -79,7 +79,7 @@ Create a task list from the phases below, trimmed to the chosen profile and leve
 | 8 | Backups | `references/backups.md` | restic on a timer, dumps first, protected against deletion, **restore tested** |
 | 9 | Alerts & monitoring | `references/alerts-monitoring.md` | Phone alerts, heartbeat, external uptime check |
 | 10 | Comfort | `references/comfort.md` | Status motd, sane shell, useful tools |
-| 11 | Verify | `scripts/audit.sh`, `scripts/external-check.sh`, base.md §Reboot drill | Score before → after, external scan clean, every listening port explained, reboot drill passed (with the user's OK) |
+| 11 | Verify | `scripts/audit.sh`, `scripts/external-check.sh`, base.md §Reboot drill | Grade and score before → after, external scan clean, every listening port explained, reboot drill passed (with the user's OK) |
 | 12 | Document & hand off | `assets/SERVER.md`, `references/reproducibility.md`, ssh.md §Hand-off cleanup | `/root/SERVER.md` and the final report, agent-session entries and the temporary sudo grant removed; offer the cloud-init/Ansible export, and build it only if the user wants it |
 
 Do the alerts phase near the end. Otherwise the SSH-login alert fires for every connection you make during setup.
@@ -117,7 +117,7 @@ Don't call the server done until every applicable item is true and you have show
 - [ ] Unattended upgrades are enabled; `unattended-upgrade --dry-run` runs without errors
 - [ ] Backups run on a timer and a test restore succeeded (or the user knowingly postponed this, which is recorded in SERVER.md)
 - [ ] Alerts reach the user's phone (a test message was received) and an external uptime check exists, or the user declined
-- [ ] `audit.sh` has no FAIL; the score before → after is reported
+- [ ] `audit.sh` has no FAIL; the grade and score before → after are reported
 - [ ] `/root/SERVER.md` is written and the user has a local copy; etckeeper holds the full history
 - [ ] The deadman is disarmed and no temporary sudo or firewall exceptions are left behind
 
@@ -125,7 +125,7 @@ Don't call the server done until every applicable item is true and you have show
 
 End with a short message in the user's language:
 
-1. **Result:** the score before → after, and what changed, in 5–8 bullets.
+1. **Result:** the grade and score before → after, and what changed, in 5-8 bullets.
 2. **How to get in:** `ssh <admin>@<host> -p <port>`, the `~/.ssh/config` block with `IdentitiesOnly yes` (ssh.md), and where the provider console is.
 3. **What only the user can do:** for example save the key, sudo and backup passwords offline, enable provider snapshots, confirm they received the test alert. Name anything you left on purpose, such as root login kept for a deploy key (ssh.md).
 4. **Next 1–2 improvements** worth doing later.
@@ -152,7 +152,7 @@ Read only what the current phase needs.
 - `references/troubleshooting.md`: locked out, cloud-init overrides, fail2ban won't start, Docker ignores ufw, and more
 
 **Scripts** (all idempotent; `--help` on each):
-- `scripts/audit.sh`: read-only audit with PASS/WARN/FAIL, a score and optional `--json`; exits 1 on any FAIL. Used in phase 0 and phase 11.
+- `scripts/audit.sh`: read-only audit with PASS/WARN/FAIL, severity-weighted A-F grading and caps, PaaS profile auto-detection (`--profile default|paas`), `--provider-firewall`, `--share`/`--share=md` summary cards, and `--json` (`schema_version` 1.3); exits 1 on any FAIL. Used in phase 0 and phase 11.
 - `scripts/deadman.sh`: `arm [minutes] [--ip addr]` / `extend <minutes>` / `disarm` / `status` / `restore` / `client-ip` (the calling SSH client's address, also under sudo). Snapshots SSH, firewall, sudoers and PAM config and `authorized_keys`, and rolls back automatically unless disarmed, also after a reboot. The rollback unbans the arming SSH client (or `--ip`) in fail2ban. `disarm` exits 3 with `ROLLED BACK` when the rollback already ran: the change was not kept.
 - `scripts/external-check.sh`: runs on the **user's machine**. Checks open ports, offered SSH auth methods, admin login, TLS and headers for a domain; `--root-test` and `--ssh-audit` are opt-in because they add failed logins. They are harmless when the user's IP is in fail2ban's `ignoreip` (firewall.md); if it isn't, add it first.
 - `scripts/install-alerts.sh`: installs `vps-notify` (ntfy/Telegram/webhook), SSH-login alerts, and a 5-minute health timer (failed units, disk, inodes, reboot-required, heartbeat).
