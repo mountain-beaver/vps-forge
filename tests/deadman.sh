@@ -14,6 +14,8 @@ echo "PasswordAuthentication yes" > "$R/etc/ssh/sshd_config.d/00-test.conf"
 echo "rules-v1" > "$R/etc/ufw/user.rules"
 echo "admin ALL=(ALL) ALL" > "$R/etc/sudoers.d/admin"; chmod 440 "$R/etc/sudoers.d/admin"
 
+out=$(bash "$DEADMAN" status 2>&1); rc=$?
+[[ $rc == 0 && "$out" == "not armed"* ]] && ok "status before the first arm: exit 0, not armed" || bad "first status: rc=$rc $out"
 bash "$DEADMAN" snapshot >/dev/null || { bad "deadman snapshot"; finish; }
 [[ -f "$R/var/lib/vps-forge/deadman/latest/snapshot.tar" ]] && ok "snapshot written" || bad "no snapshot.tar"
 
