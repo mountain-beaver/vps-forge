@@ -429,7 +429,10 @@ done
 
 echo "== audit.sh smoke test (read-only)"
 out=$(bash "$SKILL/scripts/audit.sh" --json || true)
-printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["checks"]; print("  ok   audit.sh json: score", d["score"], d["counts"])' || bad "audit.sh json"
+printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["checks"]; print("  ok   audit.sh json: grade", d["grade"], "score", d["score"], d["counts"])' || bad "audit.sh json"
+
+echo "== audit.sh registry, schema, grading, and share tests"
+bash tests/audit-unit.sh | grep -E '^(  |==)' || fail=1
 
 echo "== deadman snapshot/restore in a fake root"
 if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
