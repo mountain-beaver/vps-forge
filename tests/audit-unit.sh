@@ -190,19 +190,20 @@ PY
 
 # Non-root host smoke run
 bash "$AUDIT" --json >"$TMP/host.json" || true
-validate_json "host non-root --json" "$TMP/host.json"
+validate_json "host --json" "$TMP/host.json"
 bash "$AUDIT" --json --provider-firewall --profile=paas >"$TMP/host-pf.json" || true
-validate_json "host non-root --provider-firewall --profile=paas" "$TMP/host-pf.json"
+validate_json "host --provider-firewall --profile=paas" "$TMP/host-pf.json"
 
-# Non-root share card check
+# Non-root share card check. As root (CI containers) the grade is a letter instead.
+want=incomplete; [[ $EUID -eq 0 ]] && want='[A-F]'
 bash "$AUDIT" --share >"$TMP/nr-share.txt" 2>"$TMP/nr-share.err" || true
 bash "$AUDIT" --share=md >"$TMP/nr-share.md" 2>"$TMP/nr-share-md.err" || true
 if [[ ! -s "$TMP/nr-share.err" && ! -s "$TMP/nr-share-md.err" ]] \
-   && grep -q '^Grade: incomplete$' "$TMP/nr-share.txt" \
-   && grep -q '^- Grade: incomplete$' "$TMP/nr-share.md"; then
-  ok "non-root --share and --share=md report Grade: incomplete with empty stderr"
+   && grep -q "^Grade: $want\$" "$TMP/nr-share.txt" \
+   && grep -q "^- Grade: $want\$" "$TMP/nr-share.md"; then
+  ok "--share and --share=md report Grade: $want with empty stderr"
 else
-  bad "non-root --share output/stderr invalid"
+  bad "--share output/stderr invalid (want grade $want)"
 fi
 
 # Human output: last line hints --share, and critical/high FAIL/WARN prints short doc link
