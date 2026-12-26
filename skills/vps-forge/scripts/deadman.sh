@@ -9,12 +9,14 @@
 #   vps-forge-deadman extend MINUTES  still armed and need more time before the test: move the
 #                                     rollback to MINUTES from now. Same snapshot; never use it to
 #                                     keep a change whose test login failed
-#   vps-forge-deadman run [--minutes N] [--ip ADDR] -- COMMAND [ARG...]
+#   vps-forge-deadman run [--minutes N] [--ip ADDR] [--stdin-size BYTES] -- COMMAND [ARG...]
 #                                     arm (unless already armed) and run COMMAND under the timer, in
 #                                     its own systemd service: it survives a dropped SSH session, and
 #                                     a rollback stops it and its children before restoring files.
 #                                     Exits with COMMAND's status, or 3 if a rollback ran meanwhile.
-#                                     Never disarms. Processes COMMAND leaves behind are stopped
+#                                     Never disarms. Processes COMMAND leaves behind are stopped.
+#                                     --stdin-size: start only if stdin has exactly BYTES bytes, so
+#                                     a script cut off on its way here is never run
 #   vps-forge-deadman disarm          the change works: cancel the rollback. Exits 3 (and prints
 #                                     ROLLED BACK) if a rollback already ran since arm: then the
 #                                     changes were NOT kept
@@ -51,6 +53,8 @@ STATE="${ROOT%/}/var/lib/vps-forge/deadman"
 UNIT=vps-forge-deadman
 BOOT_UNIT=vps-forge-deadman-boot.service
 RUN_UNIT=vps-forge-deadman-run.service   # the command started by `run`
+RUN_DIR=/run/vps-forge-deadman           # its arguments and stdin, only while it starts
+RESTORE_UNIT=vps-forge-deadman-restore.service   # a manual `restore`
 BOOT_FILE="${ROOT%/}/etc/systemd/system/$BOOT_UNIT"
 BOOT_LINK="${ROOT%/}/etc/systemd/system/multi-user.target.wants/$BOOT_UNIT"
 KEEP=10
@@ -79,17 +83,26 @@ is_armed() { # timer exists and has not fired yet (test mode: the armed-at marke
 # a rollback ran in this session. No timestamp comparison: a boot-time restore may run with the
 # clock still wrong (before NTP sync).
 rolled_back_since_arm() { [[ -f "$STATE/armed-at" && -f "$STATE/restored-at" ]]; }
-restore_running() { # the timer's or the boot unit's rollback
+restore_running() { # the timer's, the boot unit's or a manual rollback
   [[ "$SKIP_SERVICES" == 1 ]] && return 1
   local u
-  for u in "$UNIT.service" "$BOOT_UNIT"; do
+  for u in "$UNIT.service" "$BOOT_UNIT" "$RESTORE_UNIT"; do
     [[ "$(systemctl show -p ActiveState --value "$u" 2>/dev/null)" =~ ^(activating|active|deactivating)$ ]] && return 0
   done
   return 1
 }
-run_active() { # a command started by `run` is still going
+run_procs() { # pids in the unit's cgroup (v2, or systemd's own v1 hierarchy)
+  cat "/sys/fs/cgroup/system.slice/$RUN_UNIT/cgroup.procs" \
+      "/sys/fs/cgroup/systemd/system.slice/$RUN_UNIT/cgroup.procs" 2>/dev/null
+}
+# A command started by `run` is still going, or systemd can't tell. Not knowing counts as yes:
+# reading it as "stopped" would let a rollback or a disarm race with a live command.
+run_active() {
+  local st
   [[ "$SKIP_SERVICES" == 1 ]] && return 1
-  [[ "$(systemctl show -p ActiveState --value "$RUN_UNIT" 2>/dev/null)" =~ ^(activating|active|deactivating)$ ]]
+  [[ -n "$(run_procs)" ]] && return 0
+  st=$(systemctl show -p ActiveState --value "$RUN_UNIT" 2>/dev/null) || return 0
+  [[ "$st" != inactive && "$st" != failed ]]
 }
 # From inside `run` these would wait for, or kill, the command they are part of.
 not_inside_run() { # subcommand
@@ -102,8 +115,14 @@ not_inside_run() { # subcommand
 stop_run() {
   run_active || return 0
   log "stopping the command started by 'run'"
-  timeout 20 systemctl stop "$RUN_UNIT" 2>/dev/null || systemctl kill -s KILL "$RUN_UNIT" 2>/dev/null
-  ! run_active && [[ -z "$(cat "/sys/fs/cgroup/system.slice/$RUN_UNIT/cgroup.procs" 2>/dev/null)" ]]
+  timeout 20 systemctl stop "$RUN_UNIT" 2>/dev/null
+  if [[ -n "$(run_procs)" ]]; then
+    systemctl kill -s KILL "$RUN_UNIT" 2>/dev/null
+    # shellcheck disable=SC2046  # one pid per word
+    kill -KILL $(run_procs) 2>/dev/null
+    sleep 1
+  fi
+  ! run_active
 }
 # A previous arm whose rollback has not run yet: the server rebooted while armed, and the boot
 # unit is queued or waiting for its After= units. A new arm now would snapshot the broken state.
@@ -118,7 +137,7 @@ lock() { # seconds to wait
   flock -w "$1" 9
 }
 report_running() {
-  echo "deadman: ROLLBACK IN PROGRESS: the timer already fired. Your changes are being reverted; check 'vps-forge-deadman status' in a minute." >&2
+  echo "deadman: ROLLBACK IN PROGRESS. Your changes are being reverted; check 'vps-forge-deadman status' in a minute." >&2
 }
 report_rollback() {
   local when
@@ -199,6 +218,7 @@ unban_client() { # snapshot-dir
     log "fail2ban: unbanned $ip in all jails"
   else
     log "WARNING: 'fail2ban-client unban $ip' failed; run it from the console"
+    return 1
   fi
 }
 
@@ -293,7 +313,7 @@ snapshot() { # -> prints snapshot dir
   if [[ "$SKIP_SERVICES" != 1 ]]; then
     for u in "${UNITS[@]}"; do echo "$u $(systemctl is-enabled "$u" 2>/dev/null | head -n 1)"; done > "$dir/units"
     # tables present now; a rollback deletes only newer ones that the rolled-back config declares
-    command -v nft >/dev/null 2>&1 && { nft list tables > "$dir/nft-tables" 2>/dev/null || rm -f "$dir/nft-tables"; }
+    command -v nft >/dev/null 2>&1 && { nft list tables > "$dir/nft-tables" 2>/dev/null || rm -f "$dir/nft-tables"; save_nft_tables "$dir"; }
     for u in iptables ip6tables; do
       command -v "$u" >/dev/null 2>&1 || continue
       base_chains "$u" > "$dir/$u" || rm -f "$dir/$u"
@@ -302,10 +322,10 @@ snapshot() { # -> prints snapshot dir
   {
     local ufw_active=0 ssh_socket=0 nft_active=0 docker_rules=0
     if [[ "$SKIP_SERVICES" != 1 ]]; then
-      command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active' && ufw_active=1
+      [[ "$(ufw_state)" == active ]] && ufw_active=1
       systemctl is-enabled --quiet ssh.socket 2>/dev/null && ssh_socket=1
       systemctl is-active --quiet nftables 2>/dev/null && nft_active=1
-      docker_rules_present && docker_rules=1
+      docker_rules_present && docker_rules=1 && docker_dnat > "$dir/docker-dnat"
     fi
     echo "docker_rules=$docker_rules"
     echo "ufw_active=$ufw_active"; echo "ssh_socket=$ssh_socket"; echo "nft_active=$nft_active"
@@ -362,28 +382,61 @@ swap_in() { # src dst bak: replace dst with src; the replaced version is moved t
 }
 
 # Re-apply the enable state recorded at snapshot time. Runs after the files are restored and
-# systemd reloaded: a restored file can itself add or remove a mask symlink.
+# systemd reloaded: a restored file can itself add or remove a mask symlink. What counts is the
+# state read back afterwards, not the exit status of a step.
 restore_unit_states() { # snapshot-dir
-  local u was now
+  local u was now new rc=0
   [[ -f "$1/units" ]] || return 0
   while read -r u was; do
     case "$was" in enabled|disabled|masked) ;; *) continue ;; esac
-    now=$(systemctl is-enabled "$u" 2>/dev/null | head -n 1)
+    now=$(systemctl is-enabled "$u" 2>/dev/null); now=${now%%$'\n'*}
     [[ -z "$now" || "$now" == not-found || "$now" == "$was" ]] && continue
-    if [[ "$was" == masked ]]; then
-      systemctl mask "$u" >/dev/null 2>&1
+    if [[ "$was" == masked ]]; then systemctl mask "$u"
     else
-      [[ "$now" != masked* ]] || systemctl unmask "$u" >/dev/null 2>&1
-      if [[ "$was" == enabled ]]; then systemctl enable "$u" >/dev/null 2>&1; else systemctl disable "$u" >/dev/null 2>&1; fi
-    fi && log "$u: $now -> $was (as at snapshot time)" || log "WARNING: could not set $u back to $was"
+      [[ "$now" != masked* ]] || { systemctl unmask "$u"; systemctl unmask --runtime "$u"; }
+      if [[ "$was" == enabled ]]; then systemctl enable "$u"
+      else systemctl disable "$u"; [[ "$now" != *-runtime ]] || systemctl disable --runtime "$u"; fi
+    fi >/dev/null 2>&1
+    new=$(systemctl is-enabled "$u" 2>/dev/null); new=${new%%$'\n'*}
+    if [[ "$new" == "$was" ]] || [[ "$was" == disabled && -n "$new" && "$new" != enabled* && "$new" != masked* ]]; then
+      log "$u: $now -> $was (as at snapshot time)"
+    else
+      log "WARNING: could not set $u back to $was (it is ${new:-unknown})"; rc=1
+    fi
   done < "$1/units"
+  return "$rc"
 }
 
-nft_declared_tables() { # files/dirs... -> "family name" for every table they declare
-  grep -rhE '^[[:space:]]*((add|create)[[:space:]]+)?table[[:space:]]' "$@" 2>/dev/null | awk '{
-    i = ($1 == "add" || $1 == "create") ? 2 : 1; f = $(i+1); n = $(i+2)
-    if (f !~ /^(ip|ip6|inet|arp|bridge|netdev)$/) { n = f; f = "ip" }
-    sub(/[{;].*/, "", n); if (n != "") print f, n }'
+# Never `command | grep -q` in this script: grep leaves at the first match, the writer then dies of
+# SIGPIPE, and pipefail turns "found" into "not found" now and then. Capture first.
+ufw_state() { # active, inactive, unknown, or nothing when ufw is not installed
+  local out
+  command -v ufw >/dev/null 2>&1 || return 0
+  out=$'\n'$(ufw status 2>/dev/null)
+  case "$out" in *$'\nStatus: active'*) echo active ;; *$'\nStatus: inactive'*) echo inactive ;; *) echo unknown ;; esac
+}
+
+# "family name" for every table that nftables configs declare. nft itself is the parser: each config
+# is loaded into an empty network namespace, so includes, defines and any layout count. Only a
+# config that can't be loaded there (broken, or namespaces are forbidden) is searched as text; what
+# that misses is caught by restore_nft_tables and unknown_nft_tables.
+nft_declared_tables() { # files...
+  local f t out
+  for f in "$@"; do
+    [[ "$f" == *nftables.conf && -f "$f" ]] || continue
+    # shellcheck disable=SC2016,SC2046  # expanded by the inner shell; one interface per word
+    if out=$(cd /etc && timeout 20 unshare -n sh -c 'f=$1; shift
+      for i; do ip link add "$i" type dummy; done   # "iif eth0" needs an interface of that name
+      nft -f "$f" && nft list tables' sh "$f" $(ls /sys/class/net) 2>/dev/null); then
+      sed -n 's/^table //p' <<<"$out"
+      continue
+    fi
+    while read -r t; do
+      set -- $t
+      case "${1:-}" in ip|ip6|inet|arp|bridge|netdev) [[ -n "${2:-}" ]] && echo "$1 $2" ;; ?*) echo "ip $1" ;; esac
+    done < <(sed -E 's/"[^"]*"//g; s/#.*//' "$f" | grep -oE '(^|[;{}[:space:]])table[[:space:]]+[A-Za-z0-9_-]+([[:space:]]+[A-Za-z0-9_-]+)?' \
+      | sed -E 's/^.*table[[:space:]]+//')
+  done | sort -u
 }
 # Never "delete every table added since arm": ufw (iptables-nft), fail2ban and docker add theirs
 # at runtime. Delete only a table that did not exist at arm AND is declared in config that this
@@ -403,75 +456,161 @@ drop_new_nft_tables() { # snapshot-dir rolled-back-dir changed-paths...
   done < <(nft list tables 2>/dev/null)
 }
 
-# Load the restored /etc/nftables.conf. With Docker running, a "flush ruleset" in it would wipe
-# Docker's tables too, so then only the tables that the old and the new config declare are
-# replaced, in one transaction. A config that includes other files or shares a table with Docker
-# is loaded whole instead; restore_docker_rules repairs Docker afterwards. Leaving the old rules
-# loaded is never an option: they may be what locked the admin out.
-reload_nftables() { # rolled-back-dir
-  local conf=/etc/nftables.conf old="$1/etc/nftables.conf" script fam name rc declared
+# Load the restored /etc/nftables.conf so that it REPLACES what is loaded: every table that it or
+# the rolled-back config declares is deleted in the same transaction. A plain `nft -f` of a config
+# without "flush ruleset" only appends, and a drop rule added during the window would stay first.
+# With Docker or ufw active, "flush ruleset" is left out, because it wipes their tables too; what a
+# shared table or an included file still wipes comes back with the ufw reload and restore_docker_rules.
+reload_nftables() { # rolled-back-dir keep-others(0|1)
+  local conf=/etc/nftables.conf script fam name rc
   nft -c -f "$conf" || return 1
-  if systemctl is-active --quiet docker 2>/dev/null; then
-    declared=$(nft_declared_tables "$conf" "$old" | sort -u)
-    if [[ -n "$declared" ]] && ! grep -qsE '^[[:space:]]*include[[:space:]]' "$conf" "$old" \
-       && ! grep -qE '^(ip|ip6) (nat|filter|raw|mangle|docker-bridges)$' <<<"$declared"; then
-      script=$(mktemp) || return 1
-      while read -r fam name; do
-        printf 'table %s %s {}\ndelete table %s %s\n' "$fam" "$name" "$fam" "$name"
-      done <<<"$declared" > "$script"
-      sed -E 's/^([[:space:]]*)flush[[:space:]]+ruleset[[:space:]]*;?/\1/' "$conf" >> "$script"
-      nft -f "$script"; rc=$?
-      rm -f "$script"
-      ((rc)) || return 0
-      log "WARNING: could not replace only the declared nftables tables; loading $conf whole"
+  script=$(mktemp) || return 1
+  while read -r fam name; do
+    printf 'table %s %s {}\ndelete table %s %s\n' "$fam" "$name" "$fam" "$name"
+  done < <(nft_declared_tables "$conf" "$1/etc/nftables.conf") > "$script"
+  if [[ "$2" == 1 ]]; then sed -E 's/(^|[;[:space:]])flush[[:space:]]+ruleset[[:space:]]*(;|$)/\1/' "$conf"
+  else cat "$conf"; fi >> "$script"
+  (cd /etc && nft -f "$script"); rc=$?
+  rm -f "$script"
+  return "$rc"
+}
+# "family name" of every loaded table that can drop incoming packets, except those that services
+# rewrite at runtime and those of iptables-nft (restore_base_chains handles INPUT and OUTPUT there).
+nft_blocking_tables() {
+  local fam name list
+  while read -r _ fam name; do
+    [[ -n "$name" && ! "$name" =~ ^(f2b|fail2ban|crowdsec|docker|firewalld|libvirt|netavark|podman|tailscale|sshguard|wg-quick|incus|lxd|kube|cali|cilium) ]] || continue
+    list=$(nft list table "$fam" "$name" 2>/dev/null) || continue
+    if [[ "$fam $name" =~ ^ip(6?)\ (filter|nat|mangle|raw|security)$ ]] && base_chains "ip${BASH_REMATCH[1]}tables" >/dev/null; then
+      list=$(awk '$1 == "chain" {c = $2} c != "INPUT" && c != "PREROUTING"' <<<"$list")
     fi
-  fi
-  nft -f "$conf"
+    grep -qE 'hook (input|prerouting|ingress) ' <<<"$list" && echo "$fam $name"
+  done < <(nft list tables 2>/dev/null)
+}
+save_nft_tables() { # snapshot-dir: one file per table, first line "# family name"
+  local fam name n=0
+  mkdir -p "$1/nft-own" || return 1
+  while read -r fam name; do
+    n=$((n + 1))
+    { echo "# $fam $name"; nft -s list table "$fam" "$name"; } > "$1/nft-own/$n" 2>/dev/null || rm -f "$1/nft-own/$n"
+  done < <(nft_blocking_tables)
+}
+nft_rules() { # listing -> without comments and set elements, which change at runtime
+  awk '/^#/ {next} /elements = \{/ {skip = 1} skip {if (/\}/) skip = 0; next} 1'
+}
+# The proof that the tables which decide about incoming packets are as they were at arm, whatever
+# the config files say: a table that differs is replaced by its saved copy, then compared again.
+restore_nft_tables() { # snapshot-dir -> names of the tables that still differ
+  local f fam name was
+  for f in "$1"/nft-own/*; do
+    [[ -f "$f" ]] || continue
+    read -r _ fam name < "$f"
+    was=$(nft_rules < "$f")
+    [[ "$(nft -s list table "$fam" "$name" 2>/dev/null | nft_rules)" == "$was" ]] && continue
+    { printf 'table %s %s {}\ndelete table %s %s\n' "$fam" "$name" "$fam" "$name"; cat "$f"; } | nft -f - 2>/dev/null
+    if [[ "$(nft -s list table "$fam" "$name" 2>/dev/null | nft_rules)" == "$was" ]]; then
+      log "nftables: table $fam $name is as at snapshot time again" >&2
+    else echo "$fam $name"; fi
+  done
+}
+# A blocking table that appeared after arm and that no config declares: made by hand
+# (`nft add table ...`), or by a service. Deleting a service's table would open the server, so it
+# is only named.
+unknown_nft_tables() { # snapshot-dir
+  local t
+  [[ -f "$1/nft-tables" ]] && command -v nft >/dev/null 2>&1 || return 0
+  while read -r t; do grep -qxF "table $t" "$1/nft-tables" || echo "$t"; done < <(nft_blocking_tables)
 }
 
 base_chains() { # iptables|ip6tables -> policy and rules of INPUT and OUTPUT
   "$1" -w 10 -S INPUT 2>/dev/null && "$1" -w 10 -S OUTPUT 2>/dev/null
 }
+base_chains_input() { # saved current -> input for iptables-restore --noflush
+  echo '*filter'
+  sed -nE 's/^-P (INPUT|OUTPUT) (ACCEPT|DROP)$/:\1 \2 [0:0]/p' <<<"$1"
+  printf '%s\n' '-F INPUT' '-F OUTPUT'
+  grep -E -- '^-A .*-j f2b-' <<<"$2"
+  grep '^-A ' <<<"$1"
+  echo COMMIT
+}
 # `iptables -P INPUT DROP` or `iptables -I INPUT ...` changes no file, so restoring files can't
 # undo it. Put the policy and rules of INPUT and OUTPUT back as they were at arm. Jumps to
 # fail2ban's chains are kept as they are now: fail2ban adds and removes those at runtime.
 restore_base_chains() { # snapshot-dir
-  local ipt was now rc=0
+  local ipt was now t line rc=0
   for ipt in iptables ip6tables; do
     [[ -s "$1/$ipt" ]] && command -v "$ipt" >/dev/null 2>&1 || continue
     was=$(grep -vE -- '-j f2b-' "$1/$ipt")
     now=$(base_chains "$ipt") || { rc=1; continue; }
     [[ "$was" == "$(grep -vE -- '-j f2b-' <<<"$now")" ]] && continue
-    if { echo '*filter'
-         sed -nE 's/^-P (INPUT|OUTPUT) (ACCEPT|DROP)$/:\1 \2 [0:0]/p' <<<"$was"
-         printf '%s\n' '-F INPUT' '-F OUTPUT'
-         grep -E -- '^-A .*-j f2b-' <<<"$now"
-         grep '^-A ' <<<"$was"
-         echo COMMIT; } | "$ipt-restore" -w 10 --noflush; then
+    if base_chains_input "$was" "$now" | "$ipt-restore" -w 10 --noflush; then
       log "$ipt: INPUT and OUTPUT are as at snapshot time again"
+      continue
+    fi
+    # One rule that can't be loaded rejects the whole set, policy included. Typical: the chain it
+    # jumps to left with its service. Put back every rule that still works.
+    was=$(while IFS= read -r line; do
+      t=$(sed -nE 's/.* -[jg] ([^ ]+).*/\1/p' <<<"$line")
+      [[ -z "$t" || "$t" =~ ^(ACCEPT|DROP|REJECT|RETURN|LOG|NFLOG|NFQUEUE|MARK|CONNMARK|SECMARK|CONNSECMARK|CT|NOTRACK|AUDIT|CLASSIFY|DSCP|TOS|TTL|HL|TCPMSS|TCPOPTSTRIP|SET|SYNPROXY|TARPIT|TEE|TRACE|HMARK|IDLETIMER|LED|RATEEST)$ ]] || "$ipt" -w 10 -S "$t" >/dev/null 2>&1 || continue
+      printf '%s\n' "$line"
+    done <<<"$was")
+    rc=1
+    if base_chains_input "$was" "$now" | "$ipt-restore" -w 10 --noflush; then
+      log "WARNING: $ipt: INPUT and OUTPUT are back, without the rules whose target chain no longer exists"
     else
-      log "WARNING: could not put the $ipt INPUT and OUTPUT chains back"; rc=1
+      log "WARNING: could not put the $ipt INPUT and OUTPUT chains back"
+      for t in INPUT OUTPUT; do grep -qx -- "-P $t ACCEPT" <<<"$was" && "$ipt" -w 10 -P "$t" ACCEPT; done
     fi
   done
   return "$rc"
 }
 
-docker_rules_present() {
-  iptables -w 10 -t nat -S DOCKER >/dev/null 2>&1 || nft list tables 2>/dev/null | grep -q ' docker-bridges$'
+docker_dnat() { # "tcp 8080" for every port that Docker's rules forward (IPv4)
+  local nat
+  nat=$(iptables -w 10 -t nat -S DOCKER 2>/dev/null) || return 0
+  sed -nE 's/^-A DOCKER .*-p ([a-z]+) .*--dport ([0-9]+) .*-j DNAT.*/\1 \2/p' <<<"$nat" | sort -u
+}
+docker_published() { # the same list as Docker's API gives it; fails when the API can't be asked
+  local ports
+  ports=$(timeout 20 docker ps --format '{{.Ports}}' 2>/dev/null) || return 1
+  tr ',' '\n' <<<"$ports" | sed -nE 's/^ *[0-9.]+:([0-9]+)(-([0-9]+))?->[^/]*\/([a-z]+).*/\4 \1 \3/p' \
+    | awk '{for (p = $2; p <= ($3 ? $3 : $2); p++) print $1, p}' | sort -u
+}
+docker_rules_present() { # [snapshot-dir]: the chains, the jumps to them, DNAT for every published port
+  local nat fwd tables want
+  if ! nat=$(iptables -w 10 -t nat -S 2>/dev/null) || ! grep -q '^-N DOCKER$' <<<"$nat"; then
+    tables=$(nft list tables 2>/dev/null); grep -q ' docker-bridges$' <<<"$tables"; return
+  fi
+  grep -q '^-A PREROUTING .*-j DOCKER$' <<<"$nat" && iptables -w 10 -S DOCKER >/dev/null 2>&1 \
+    && fwd=$(iptables -w 10 -S FORWARD 2>/dev/null) && grep -q -- '-j DOCKER' <<<"$fwd" || return 1
+  # Expected: what had a rule at arm and is still published. Without Docker's client (a separate
+  # package on Debian 13) the list from arm has to do.
+  if want=$(docker_published); then
+    [[ ! -f "${1:-}/docker-dnat" ]] || want=$(comm -12 <(printf '%s\n' "$want") "$1/docker-dnat")
+  else want=$(cat "${1:-}/docker-dnat" 2>/dev/null); fi
+  [[ -z "$want" || -z "$(comm -23 <(printf '%s\n' "$want") <(docker_dnat))" ]]
+}
+# Snapshots up to 1.2.0 don't record this; Docker writes rules unless it was told not to.
+docker_had_rules() { # snapshot-dir
+  if grep -q '^docker_rules=' "$1/meta" 2>/dev/null; then grep -qx 'docker_rules=1' "$1/meta"
+  else ! grep -qsE '"iptables"[[:space:]]*:[[:space:]]*false' /etc/docker/daemon.json; fi
 }
 # A "flush ruleset", in the rolled-back change or in the restored config, also removes the rules
 # behind published container ports. Only a daemon restart makes Docker write them again.
 restore_docker_rules() { # snapshot-dir
   local ids
-  grep -qx 'docker_rules=1' "$1/meta" 2>/dev/null && systemctl is-active --quiet docker 2>/dev/null || return 0
-  docker_rules_present && return 0
+  systemctl is-active --quiet docker 2>/dev/null && docker_had_rules "$1" || return 0
+  docker_rules_present "$1" && return 0
   ids=$(timeout 20 docker ps -q 2>/dev/null)
   log "Docker's firewall rules were flushed: restarting docker so published ports work again"
+  systemctl reset-failed docker.service docker.socket 2>/dev/null   # start limit: 3 a minute
   timeout 180 systemctl restart docker || return 1
   # containers without a restart policy stay down after a daemon restart
   # shellcheck disable=SC2086  # one id per word
   [[ -z "$ids" ]] || timeout 180 docker start $ids >/dev/null 2>&1 || log "WARNING: not every container started again; check 'docker ps -a'"
-  docker_rules_present
+  local i
+  for ((i = 0; i < 10; i++)); do docker_rules_present "$1" && return 0; sleep 1; done
+  return 1
 }
 
 # The last step of a rollback. Until here a power loss leaves the boot unit in place, and it
@@ -484,6 +623,7 @@ end_arm() {
 restore() { # snapshot-dir
   local dir=${1:-} tmp p o ufw_active=0 ssh_socket=0 nft_active=0 failed=() changed=() gone not_applied=()
   [[ -n "$dir" && -f "$dir/snapshot.tar" ]] || die "no snapshot found (looked at ${dir:-$STATE/latest})"
+  trap '' PIPE HUP INT   # the session that watches this may drop at any moment
   log "restoring SSH/firewall/sudo/PAM config and authorized_keys from $dir"
   local rb
   rb="$dir/rolled-back-$(date +%Y%m%d-%H%M%S)"
@@ -565,17 +705,19 @@ restore() { # snapshot-dir
   # and without it even a valid config fails `sshd -t`. Recreate it before validating.
   install -d -m 0755 /run/sshd 2>/dev/null
   systemctl daemon-reload
-  restore_unit_states "$dir"
+  restore_unit_states "$dir" || not_applied+=("enable state of an ssh or firewall unit")
   # a socket started in the window would keep the port and stop ssh.service from binding it
   if grep -qE '^ssh\.socket (disabled|masked)' "$dir/units" 2>/dev/null && systemctl is-active --quiet ssh.socket 2>/dev/null; then
-    systemctl stop ssh.socket && log "ssh.socket stopped (it was not enabled at snapshot time)"
+    if systemctl stop ssh.socket; then log "ssh.socket stopped (it was not enabled at snapshot time)"
+    else log "WARNING: could not stop ssh.socket"; not_applied+=("ssh.socket still active"); fi
   fi
   # Repeated failed starts (a broken config, a restart loop) leave ssh in "start-limit-hit", and
   # systemd then refuses the start below even though the config is good again.
   systemctl reset-failed ssh.service ssh.socket 2>/dev/null
   if sshd -t 2>/dev/null || /usr/sbin/sshd -t 2>/dev/null; then
     if [[ "$ssh_socket" == 1 ]] || systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
-      systemctl restart ssh.socket && log "ssh.socket restarted"
+      if systemctl restart ssh.socket; then log "ssh.socket restarted"
+      else log "WARNING: ssh.socket did not start"; not_applied+=("ssh.socket did not start"); fi
     fi
     if systemctl restart ssh 2>/dev/null || systemctl start ssh 2>/dev/null; then
       log "ssh (re)started (existing sessions are kept)"
@@ -613,31 +755,45 @@ restore() { # snapshot-dir
     fi
   fi
 
-  if command -v ufw >/dev/null 2>&1; then
-    local now=0
-    ufw status 2>/dev/null | grep -q '^Status: active' && now=1
-    if [[ "$ufw_active" == 1 ]]; then
-      if [[ $now == 1 ]]; then
-        if ufw reload >/dev/null; then log "ufw reloaded with previous rules"
-        else log "WARNING: 'ufw reload' failed"; not_applied+=("ufw reload failed"); fi
-      elif ufw --force enable >/dev/null; then log "ufw re-enabled with previous rules"
-      else log "WARNING: 'ufw enable' failed"; not_applied+=("ufw enable failed"); fi
-    elif [[ $now == 1 ]]; then
-      if ufw --force disable >/dev/null; then log "ufw disabled (it was inactive before arm)"
-      else log "WARNING: 'ufw disable' failed"; not_applied+=("ufw still active"); fi
-    fi
+  # Before ufw: a table named "ip filter" in this config holds ufw's chains, and the reload
+  # below writes them again.
+  if [[ "$nft_active" == 1 && -f /etc/nftables.conf ]]; then
+    local keep=0
+    { [[ "$ufw_active" == 1 ]] || systemctl is-active --quiet docker 2>/dev/null; } && keep=1
+    if reload_nftables "$rb" "$keep"; then log "nftables ruleset reloaded"; f2b_restart=1
+    else log "WARNING: the restored /etc/nftables.conf could not be loaded"; not_applied+=("/etc/nftables.conf not loaded"); fi
   fi
 
-  if [[ "$nft_active" == 1 && "$ufw_active" != 1 && -f /etc/nftables.conf ]]; then
-    if reload_nftables "$rb"; then log "nftables ruleset reloaded"; f2b_restart=1
-    else log "WARNING: the restored /etc/nftables.conf could not be loaded"; not_applied+=("/etc/nftables.conf not loaded"); fi
+  while read -r p; do
+    [[ -n "$p" ]] || continue
+    log "WARNING: nftables table $p differs from the snapshot; its rules at arm are in $dir/nft-own"
+    not_applied+=("nftables table $p differs from the snapshot")
+  done < <(restore_nft_tables "$dir")
+
+  local ufw_now; ufw_now=$(ufw_state)
+  if [[ "$ufw_active" == 1 && "$ufw_now" == active ]]; then
+    if ufw reload >/dev/null; then log "ufw reloaded with previous rules"
+    else log "WARNING: 'ufw reload' failed"; not_applied+=("ufw reload failed"); fi
+  elif [[ "$ufw_active" == 1 ]]; then
+    if ufw --force enable >/dev/null; then log "ufw re-enabled with previous rules"
+    else log "WARNING: 'ufw enable' failed"; not_applied+=("ufw enable failed"); fi
+  elif [[ "$ufw_now" == active || "$ufw_now" == unknown ]]; then
+    if ufw --force disable >/dev/null; then log "ufw disabled (it was inactive before arm)"
+    else log "WARNING: 'ufw disable' failed"; not_applied+=("ufw may still be active"); fi
   fi
 
   restore_base_chains "$dir" || not_applied+=("iptables INPUT/OUTPUT differ from the snapshot")
   restore_docker_rules "$dir" || not_applied+=("Docker's firewall rules are missing: systemctl restart docker")
-  ((f2b_restart)) && systemctl is-active --quiet fail2ban 2>/dev/null && systemctl restart fail2ban
+  while read -r p; do
+    [[ -n "$p" ]] || continue
+    log "WARNING: nftables table $p appeared after arm, no config declares it, and it can block logins. If it isn't a service's: nft delete table $p"
+    not_applied+=("unknown new nftables table $p")
+  done < <(unknown_nft_tables "$dir")
+  if ((f2b_restart)) && systemctl is-active --quiet fail2ban 2>/dev/null; then
+    systemctl restart fail2ban || { log "WARNING: fail2ban did not restart"; not_applied+=("fail2ban did not restart"); }
+  fi
 
-  unban_client "$dir"
+  unban_client "$dir" || not_applied+=("$(recorded_ip "$dir") may still be banned by fail2ban")
 
   if ((${#not_applied[@]})); then
     local list; list=$(printf '; %s' "${not_applied[@]}")
@@ -710,26 +866,60 @@ check_arm_args() { # sets min and ip
   [[ "$SKIP_SERVICES" == 1 || -d /run/systemd/system ]] || die "systemd is not running; cannot schedule a rollback"
 }
 
+# `run -- bash -s` executes its stdin while it is still arriving, so a dropped session would leave
+# half a script applied. Take all of it first. A dropped session looks like a normal end of input,
+# but then nobody reads our output any more either: the echo fails, and nothing is started. When
+# stderr goes elsewhere, or the sender itself broke off, only --stdin-size can tell.
+reads_script() { # command... : a shell that takes its script from stdin
+  local o stdin=1
+  while [[ "${1:-}" =~ ^((/usr)?/bin/)?(env|sudo|nohup)$|^-[nEHi]$|^[A-Za-z_][A-Za-z0-9_]*= ]]; do shift; done
+  [[ "${1##*/}" =~ ^(bash|sh|dash)$ ]] || return 1
+  shift
+  while (($#)); do
+    o=$1; shift
+    case "$o" in
+      --|-) break ;;
+      --rcfile|--init-file) shift ;;
+      --*) ;;
+      [-+]*) [[ "$o" != -*c* ]] || return 1
+        [[ "$o" != -*s* ]] || stdin=0
+        [[ "$o" != *[oO]* ]] || shift ;;
+      *) set -- "$o"; break ;;
+    esac
+  done
+  ((stdin == 0 || $# == 0)) || [[ "$1" =~ ^(/dev/stdin|/dev/fd/0|/proc/self/fd/0)$ ]]
+}
+spool_stdin() { # [bytes] -> stdin now comes from a complete, already deleted file
+  local f n
+  f=$(mktemp "$RUN_DIR/stdin.XXXXXX") && exec 6>"$f" 7<"$f" || die "cannot write to $RUN_DIR"
+  rm -f "$f"
+  cat >&6 || die "could not read the script from stdin; the command was NOT started"
+  n=$(stat -Lc %s /proc/self/fd/7)
+  [[ -z "${1:-}" || "$n" == "$1" ]] || die "stdin has $n bytes, not $1: it was cut off or changed; the command was NOT started"
+  { sleep 0.3; echo "deadman: script received ($n bytes)"; } >&2 2>/dev/null || exit 1
+  exec <&7 6>&- 7<&-
+}
 # Runs the command in RUN_UNIT and returns its exit status. The command line goes through a file:
 # older systemd-run versions expand $VAR and %x in arguments. The lock is held until the unit is
 # up, so no restore or disarm can slip in between, and is closed for the command itself.
 run_unit() { # command...
-  local f="$STATE/run-argv" v pid rc
+  local f v pid rc
   local -a env=()
   for v in PATH HOME USER LOGNAME SHELL TERM LANG DEBIAN_FRONTEND SUDO_USER SUDO_UID SUDO_GID SSH_CLIENT SSH_CONNECTION; do
     [[ -n "${!v:-}" ]] && env+=("$v=${!v}")
   done
-  printf '%s\0' "$PWD" env "${env[@]}" VPS_FORGE_IN_RUN=1 "$@" > "$f" || die "cannot write $f"
+  f=$(mktemp "$RUN_DIR/argv.XXXXXX") || die "cannot write to $RUN_DIR"
+  printf '%s\0' "$PWD" env "${env[@]}" VPS_FORGE_IN_RUN=1 "$@" > "$f" || { rm -f "$f"; die "cannot write $f"; }
   systemctl reset-failed "$RUN_UNIT" 2>/dev/null
   systemd-run --quiet --collect --pipe --wait --unit="$RUN_UNIT" --description="vps-forge deadman: guarded command" \
     --property=TimeoutStopSec=5 --property=KillMode=control-group \
-    /bin/bash "$STATE/bin/deadman.sh" __exec <&0 9>&- &
+    /bin/bash "$STATE/bin/deadman.sh" __exec "$f" <&0 9>&- &
   pid=$!
   # __exec deletes the file as its first step: from then on the unit is visible to the others
   while [[ -e "$f" ]] && kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+  rm -f "$f"
   exec 9>&-
   wait "$pid"; rc=$?
-  rm -f "$f"
   return "$rc"
 }
 
@@ -751,20 +941,28 @@ case "$cmd" in
     ;;
   run)
     need_root; not_inside_run run
-    min="" ip=""
+    min="" ip="" size=""
     while (($#)); do
       case "$1" in
         --minutes) [[ $# -ge 2 ]] || die "--minutes needs a number"; min=$2; shift 2 ;;
         --minutes=*) min=${1#--minutes=}; shift ;;
         --ip) [[ $# -ge 2 ]] || die "--ip needs an address"; ip=$2; shift 2 ;;
         --ip=*) ip=${1#--ip=}; shift ;;
+        --stdin-size) [[ $# -ge 2 ]] || die "--stdin-size needs a number"; size=$2; shift 2 ;;
+        --stdin-size=*) size=${1#*=}; shift ;;
         --) shift; break ;;
-        *) die "usage: run [--minutes N] [--ip ADDR] -- COMMAND [ARG...] (the -- is required)" ;;
+        *) die "usage: run [--minutes N] [--ip ADDR] [--stdin-size BYTES] -- COMMAND [ARG...] (the -- is required)" ;;
       esac
     done
     (($#)) || die "usage: run [--minutes N] [--ip ADDR] -- COMMAND [ARG...]"
+    [[ -z "$size" || "$size" =~ ^[0-9]+$ ]] || die "--stdin-size needs a number"
     given=$min; min=${min:-5}
     check_arm_args
+    trap '' PIPE   # a dropped session must not kill this process between arm and start
+    if [[ "$SKIP_SERVICES" != 1 ]]; then
+      install -d -m 700 "$RUN_DIR" || die "cannot create $RUN_DIR"
+      if [[ -n "$size" ]] || { reads_script "$@" && [[ ! -t 0 ]]; }; then spool_stdin "$size"; fi
+    fi
     lock 10 || die "another vps-forge-deadman command is running; the command was NOT started"
     run_active && die "a command started by 'run' is still going; the new one was NOT started"
     if is_armed; then
@@ -789,11 +987,21 @@ case "$cmd" in
     exit "$rc"
     ;;
   __exec) # internal: the body of RUN_UNIT
-    mapfile -d '' -t argv < "$STATE/run-argv" && rm -f "$STATE/run-argv" && ((${#argv[@]} > 1)) || die "no command to run"
+    f=${1:-}
+    [[ "$f" == "$RUN_DIR"/argv.* ]] && mapfile -d '' -t argv < "$f" && rm -f "$f" && ((${#argv[@]} > 1)) || die "no command to run"
     umask 022
     unset LC_ALL
+    trap '' PIPE
     cd "${argv[0]}" 2>/dev/null || cd /
-    exec "${argv[@]:1}"
+    # The output goes through tee, which outlives the SSH session it writes to; writing straight
+    # to a closed session would fail the command halfway through its change.
+    exec 4> >(exec tee -p /dev/null 2>/dev/null); tee_out=$!
+    exec 5> >(exec tee -p /dev/null >&2 2>/dev/null); tee_err=$!
+    (trap - PIPE; exec "${argv[@]:1}") >&4 2>&5 4>&- 5>&-; rc=$?
+    exec 4>&- 5>&-
+    # let tee write the rest; a process the command left behind may hold the pipe open for ever
+    for ((i = 0; i < 40; i++)); do kill -0 "$tee_out" 2>/dev/null || kill -0 "$tee_err" 2>/dev/null || break; sleep 0.05; done
+    exit "$rc"
     ;;
   extend)
     need_root; not_inside_run extend
@@ -877,11 +1085,30 @@ case "$cmd" in
       fi
       restore "$2"; exit
     fi
+    if [[ "${1:-}" == --in-unit ]]; then # internal: the body of RESTORE_UNIT
+      : > "$STATE/restore-unit-started"
+      lock 60 || die "another vps-forge-deadman command is running; try again"
+      is_armed && systemctl stop "$UNIT.timer"
+      restore "$2"; exit
+    fi
     restore_running && die "a rollback is running right now; wait for it to finish ('vps-forge-deadman status')"
-    lock 60 || die "another vps-forge-deadman command is running; try again"
     dir=${1:-}
     [[ -n "$dir" ]] || dir=$(cat "$STATE/armed-snapshot" 2>/dev/null)
     [[ -n "$dir" ]] || dir=$(readlink -f "$STATE/latest" 2>/dev/null)
+    [[ -n "$dir" && -f "$dir/snapshot.tar" ]] || die "no snapshot found (looked at ${dir:-$STATE/latest})"
+    dir=$(readlink -f "$dir")
+    self=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null)
+    # In a systemd service of its own, so that it ends the job even if this session drops: the
+    # restore itself restarts ssh and the firewall, and it has already stopped the timer.
+    if [[ "$SKIP_SERVICES" != 1 && "$ROOT" == / && -d /run/systemd/system && -f "$self" ]]; then
+      rm -f "$STATE/restore-unit-started"
+      systemctl reset-failed "$RESTORE_UNIT" 2>/dev/null
+      systemd-run --quiet --collect --pipe --wait --unit="$RESTORE_UNIT" --description="vps-forge deadman: manual rollback" \
+        /bin/bash "$self" restore --in-unit "$dir" </dev/null; rc=$?
+      [[ $rc != 0 && ! -e "$STATE/restore-unit-started" ]] || exit "$rc"
+      log "systemd-run failed: rolling back in this session"
+    fi
+    lock 60 || die "another vps-forge-deadman command is running; try again"
     is_armed && [[ "$SKIP_SERVICES" != 1 ]] && systemctl stop "$UNIT.timer"
     restore "$dir"
     ;;
