@@ -12,6 +12,7 @@ AUDIT=$SKILL/scripts/audit.sh
 . /etc/os-release
 echo "audit scenarios on $PRETTY_NAME"
 export DEBIAN_FRONTEND=noninteractive
+export TMPDIR=/opt   # stubs in /tmp would be a true compromise.tmp_exec finding and cost points
 apt-get update -qq >/dev/null
 apt_install openssh-server python3 iproute2 procps unattended-upgrades
 prepare_sshd
@@ -43,12 +44,42 @@ m=[c["message"] for c in json.load(open(sys.argv[1]))["checks"] if c["id"]==sys.
 sys.exit(0 if m and re.search(sys.argv[3], m[0]) else 1)' "$OUT" "$2" "$3" && ok "$1: $4" || bad "$1: $2 not: $4"
 }
 
-run_audit() { # scenario
+# A second UID 0 account. userdel refuses to remove it ("used by process 1"), so edit the files.
+del_toor() { sed -i '/^toor:/d' /etc/passwd /etc/shadow; }
+add_toor() { del_toor; echo 'toor:x:0:0::/root:/bin/bash' >> /etc/passwd; echo 'toor:!:20000::::::' >> /etc/shadow; }
+
+run_audit() { # scenario [extra audit.sh args...]
+  local scen=$1; shift
   OUT=$(mktemp)
-  bash "$AUDIT" --json > "$OUT"
+  bash "$AUDIT" --json "$@" > "$OUT"
   local rc=$?
-  python3 -I -m json.tool "$OUT" >/dev/null || { bad "$1: audit.sh --json is not valid JSON"; return 1; }
+  python3 -I -m json.tool "$OUT" >/dev/null || { bad "$scen: audit.sh --json is not valid JSON"; return 1; }
   RC=$rc
+}
+
+expect_grade() { # scenario expected-grade
+  local got
+  got=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("grade","missing"))' "$OUT")
+  if [[ "$got" == "$2" ]]; then ok "$1: grade = $2"
+  else bad "$1: grade = $got, want $2"; fi
+}
+
+expect_cap() { # scenario expected-cap(F|D|C|B|none) [expected-id]
+  local got_cap got_by
+  got_cap=$(python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get("grade_cap"); print("none" if v is None else v)' "$OUT")
+  got_by=$(python3 -I -c 'import json,sys; print(",".join(json.load(open(sys.argv[1])).get("grade_cap_by") or []))' "$OUT")
+  if [[ "$got_cap" == "$2" ]] && { [[ -z "${3:-}" ]] || [[ ",$got_by," == *",$3,"* ]]; }; then
+    ok "$1: grade_cap = $2${3:+ by $3}"
+  else
+    bad "$1: grade_cap = $got_cap ($got_by), want $2${3:+ including $3}"
+  fi
+}
+
+expect_profile() { # scenario expected-profile
+  local got
+  got=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("profile","missing"))' "$OUT")
+  if [[ "$got" == "$2" ]]; then ok "$1: profile = $2"
+  else bad "$1: profile = $got, want $2"; fi
 }
 
 step "hardened sshd beats the cloud-init override"
@@ -66,15 +97,19 @@ reset_ssh
 printf 'PasswordAuthentication yes\nPermitRootLogin yes\n' > /etc/ssh/sshd_config.d/50-cloud-init.conf
 install -m 644 "$ASSETS/ssh/00-vps-forge.conf" /etc/ssh/sshd_config.d/99-hardening.conf
 run_audit late-dropin
-# AuthenticationMethods publickey from the drop-in keeps passwords out: INFO, not FAIL
+# AuthenticationMethods publickey from the drop-in keeps passwords out: INFO, not FAIL.
+# PermitRootLogin yes without effective password login is WARN, not FAIL.
 expect late-dropin ssh.password_auth INFO
 msg_has late-dropin ssh.password_auth '50-cloud-init\.conf' "names the cloud-init file"
-expect late-dropin ssh.root_login FAIL
-(( RC == 1 )) && ok "late-dropin: exit status 1 on FAIL" || bad "late-dropin: exit status $RC, want 1"
+expect late-dropin ssh.root_login WARN
 rm -f /etc/ssh/sshd_config.d/99-hardening.conf
 run_audit cloud-init-only
 expect cloud-init-only ssh.password_auth FAIL
 msg_has cloud-init-only ssh.password_auth '00-vps-forge\.conf' "names the drop-in that wins"
+expect cloud-init-only ssh.root_login FAIL
+expect_grade cloud-init-only F
+expect_cap cloud-init-only F ssh.root_login
+(( RC == 1 )) && ok "cloud-init-only: exit status 1 on FAIL" || bad "cloud-init-only: exit status $RC, want 1"
 
 step "Match block re-enables passwords for outside clients"
 reset_ssh
@@ -95,7 +130,8 @@ mblock() { # scenario STATUS block-lines...
 }
 mblock match-user FAIL 'Match User forgeadmin' '    PasswordAuthentication yes'
 mblock match-group FAIL 'Match Group sshusers' '    PasswordAuthentication yes'
-mblock match-root FAIL 'Match User root' '    PermitRootLogin yes'
+mblock match-root WARN 'Match User root' '    PermitRootLogin yes'
+mblock match-root-pw FAIL 'Match User root' '    PermitRootLogin yes' '    PasswordAuthentication yes' '    AuthenticationMethods publickey password'
 mblock match-kbd FAIL 'Match User forgeadmin' '    KbdInteractiveAuthentication yes' '    AuthenticationMethods publickey keyboard-interactive'
 mblock match-2fa INFO 'Match User forgeadmin' '    KbdInteractiveAuthentication yes' '    AuthenticationMethods publickey,keyboard-interactive'
 mblock match-2fa-password INFO 'Match User forgeadmin' '    PasswordAuthentication yes' '    AuthenticationMethods publickey,password'
@@ -277,29 +313,37 @@ ln -s iptables "$STUB/ip6tables"
 export DU_RULES4="" DU_RULES6=""
 PATH="$STUB:$PATH" run_audit docker
 dmsg() { python3 -I -c 'import json,sys
-print("\n".join(c["status"]+" "+c["message"] for c in json.load(open(sys.argv[1]))["checks"] if c["id"]=="exposure.docker"))' "$OUT"; }
+print("\n".join(c["status"]+" "+c["id"]+" "+c["message"] for c in json.load(open(sys.argv[1]))["checks"] if c["id"] in ("exposure.docker","exposure.docker_db")))' "$OUT"; }
 dck() { # what status pattern
-  if dmsg | grep -qE "^$2 .*$3"; then ok "docker: $1 = $2"; else bad "docker: $1 not $2: $(dmsg | paste -sd'|' -)"; fi
+  if dmsg | grep -E "^$2 " | grep -qE "$3"; then ok "docker: $1 = $2"; else bad "docker: $1 not $2: $(dmsg | paste -sd'|' -)"; fi
 }
-dck public-ip FAIL "'pg' publishes 203\.0\.113\.10:5432"
-dck all-interfaces FAIL "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp,:::8081"
+dck public-ip-db FAIL "'pg' publishes 203\.0\.113\.10:5432"
+dck all-interfaces-db-panel FAIL "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp,:::8081"
+expect docker exposure.docker_db FAIL
+expect_grade docker F
+expect_cap docker F exposure.docker_db
 dck private-ip WARN "'redis' publishes 10\.0\.0\.5:6379"
 dck host-network WARN "'agent' uses network_mode host"
 dmsg | grep -q "'web'" && bad "docker: loopback-only 'web' flagged" || ok "docker: loopback-only container not flagged"
 dck reverse-proxy INFO "'proxy' publishes 0\.0\.0\.0:80->80/tcp,:::80->80/tcp,0\.0\.0\.0:443->443/tcp,:::443->443/tcp,0\.0\.0\.0:443->443/udp,:::443->443/udp \(web"
-dmsg | grep -E "^(WARN|FAIL) .*'proxy'" && bad "docker: reverse proxy on 80/443 flagged" || ok "docker: reverse proxy on 80/443 not flagged"
+dmsg | grep -E "^(WARN|FAIL) [^ ]+ .*'proxy'" && bad "docker: reverse proxy on 80/443 flagged" || ok "docker: reverse proxy on 80/443 not flagged"
 dck web-port-only INFO "'app' publishes 0\.0\.0\.0:443->8443/tcp \(web"
 dck non-web-ports FAIL "'app' publishes 0\.0\.0\.0:80->8080/udp,0\.0\.0\.0:8443->8443/tcp on all"
-# Rules in DOCKER-USER: public mappings become "verify" WARNs, per address family.
+# Non-DROP/REJECT rules in DOCKER-USER do not count as filtering at all.
+export DU_RULES4=$'-A DOCKER-USER -s 10.0.0.0/8 -j ACCEPT\n'
+PATH="$STUB:$PATH" run_audit docker-user-accept-only
+dck accept-only-still-fail FAIL "'pg' publishes 203\.0\.113\.10:5432->5432/tcp"
+expect_grade docker-user-accept-only F
+# DROP/REJECT rules in DOCKER-USER: public mappings become WARN, explicitly saying filtering is not verified.
 export DU_RULES4=$'-A DOCKER-USER -i eth0 -m conntrack --ctstate NEW -j DROP\n'
 PATH="$STUB:$PATH" run_audit docker-user
-dck filtered-public-ip WARN "'pg' publishes 203\.0\.113\.10:5432->5432/tcp publicly; .*DOCKER-USER has filtering rules"
-dck filtered-v4 WARN "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp publicly; .*DOCKER-USER"
+dck filtered-public-ip WARN "'pg' publishes 203\.0\.113\.10:5432->5432/tcp publicly.*not verified"
+dck filtered-v4 WARN "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp publicly.*not verified"
 dck unfiltered-v6 FAIL "'adminer' publishes :::8081->8080/tcp on all interfaces"
 export DU_RULES6=$DU_RULES4
 PATH="$STUB:$PATH" run_audit docker-user6
-dck filtered-both WARN "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp,:::8081->8080/tcp publicly"
-dmsg | grep -q '^FAIL ' && bad "docker: FAIL despite DOCKER-USER rules: $(dmsg | grep '^FAIL' | paste -sd'|' -)" || ok "docker: no FAIL with DOCKER-USER rules"
+dck filtered-both WARN "'adminer' publishes 0\.0\.0\.0:8081->8080/tcp,:::8081->8080/tcp publicly.*not verified"
+dmsg | grep -q '^FAIL ' && bad "docker: FAIL despite DOCKER-USER DROP rules: $(dmsg | grep '^FAIL' | paste -sd'|' -)" || ok "docker: no FAIL with DOCKER-USER DROP rules"
 # ufw allowlists Cloudflare (cf-sync), but Docker publishes the proxy around ufw.
 cat > "$STUB/ufw" <<'STUBEOF'
 #!/bin/bash
@@ -622,12 +666,12 @@ expect no-leftovers accounts.temp_sudo absent
 step "compromise indicators"
 # Never leave a second UID-0 account, a preload or a root cron behind, even on abort.
 cleanup_compromise() {
-  userdel toor 2>/dev/null || sed -i '/^toor:/d' /etc/passwd /etc/shadow
+  del_toor
   rm -f /etc/ld.so.preload /etc/cron.d/updater /etc/systemd/system/dbus-helper.service /root/.config/systemd/user/sync.service
 }
 trap cleanup_compromise EXIT
 trap 'exit 130' INT TERM
-useradd -o -u 0 -M -s /bin/bash toor 2>/dev/null
+add_toor
 # Preload libc itself: as suspicious as a rootkit to the audit, harmless to every process.
 ldconfig -p | awk '/libc\.so\.6 .*x86-64|libc\.so\.6 .*AArch64/{print $NF; exit}' > /etc/ld.so.preload
 [[ -s /etc/ld.so.preload ]] || bad "cannot find libc for the preload scenario"
@@ -651,18 +695,266 @@ expect clean compromise.preload PASS
 expect clean compromise.cron PASS
 expect clean compromise.systemd PASS
 
+step "v1.3 grading, caps, profiles, backups, and share cards"
+# Build a fully configured Grade A baseline inside the container using stubs for host services
+# that cannot run without systemd/NET_ADMIN (ufw, fail2ban, apt-get pending upgrades).
+GBASE=$(mktemp -d)
+cleanup_gbase() {
+  rm -rf "$GBASE" /data/coolify /etc/cron.d/zz-grade-backup /etc/systemd/journald.conf.d/10-vps-forge-test.conf \
+    /etc/ld.so.preload /etc/apt/apt.conf.d/99-grade-uu-off
+  del_toor
+  userdel canaryuser77 2>/dev/null || true
+  gpasswd -d root sshusers >/dev/null 2>&1 || true
+  [[ "${MADE_SD_DIR:-0}" == 1 ]] && rmdir /run/systemd/system 2>/dev/null || true
+  reset_ssh
+}
+trap 'cleanup_compromise; cleanup_gbase' EXIT
+
+setup_grade_a() {
+  reset_ssh
+  install -m 644 "$ASSETS/ssh/00-vps-forge.conf" /etc/ssh/sshd_config.d/00-vps-forge.conf
+  pick_alg() { local have; have=$(ssh -Q "$1"); shift; local out=""; for a in "$@"; do grep -qx "$a" <<<"$have" && out+="${out:+,}$a"; done; echo "$out"; }
+  {
+    echo 'HostKey /etc/ssh/ssh_host_ed25519_key'
+    echo "KexAlgorithms $(pick_alg kex mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com curve25519-sha256 curve25519-sha256@libssh.org)"
+    echo "Ciphers $(pick_alg cipher chacha20-poly1305@openssh.com aes256-gcm@openssh.com aes128-gcm@openssh.com aes256-ctr aes192-ctr aes128-ctr)"
+    echo "MACs $(pick_alg mac hmac-sha2-512-etm@openssh.com hmac-sha2-256-etm@openssh.com umac-128-etm@openssh.com)"
+  } > /etc/ssh/sshd_config.d/01-vps-forge-crypto.conf
+  install -m 644 "$ASSETS/apt/20auto-upgrades" /etc/apt/apt.conf.d/20auto-upgrades
+  rm -f /etc/apt/apt.conf.d/99-grade-uu-off
+  mkdir -p /var/log/journal /etc/systemd/journald.conf.d /etc/cron.d
+  printf '[Journal]\nSystemMaxUse=500M\n' > /etc/systemd/journald.conf.d/10-vps-forge-test.conf
+  echo '0 3 * * * root restic backup /srv' > /etc/cron.d/zz-grade-backup
+  cat > "$GBASE/ufw" <<'STUBEOF'
+#!/bin/bash
+printf 'Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), deny (routed)\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW IN    198.51.100.7\n'
+STUBEOF
+  cat > "$GBASE/systemctl" <<'STUBEOF'
+#!/bin/bash
+[[ "$*" == "is-active --quiet fail2ban" ]] && exit 0
+exit 1
+STUBEOF
+  cat > "$GBASE/fail2ban-client" <<'STUBEOF'
+#!/bin/bash
+case "$*" in
+  "status sshd") printf 'Status for the jail: sshd\n|- Filter\n|  |- Currently failed:\t0\n|  |- Total failed:\t0\n`- Actions\n   |- Currently banned:\t0\n   |- Total banned:\t0\n' ;;
+  "get sshd actions") printf 'The jail sshd has the following actions:\nnftables\n' ;;
+  "get sshd action nftables port") echo 'ssh' ;;
+  "get sshd action nftables actionstart") echo 'nft add rule inet f2b-table f2b-chain tcp dport { ssh } reject' ;;
+  "get sshd ignoreip") printf 'These IP addresses/networks are ignored:\n|- 127.0.0.1/8\n|- ::1\n|- 198.51.100.7\n' ;;
+  *) exit 255 ;;
+esac
+STUBEOF
+  cat > "$GBASE/apt-get" <<'STUBEOF'
+#!/bin/bash
+exit 0
+STUBEOF
+  chmod +x "$GBASE/ufw" "$GBASE/systemctl" "$GBASE/fail2ban-client" "$GBASE/apt-get"
+}
+
+# 1. Fresh server: PermitRootLogin yes + PasswordAuthentication yes, no firewall, no auto-updates -> F (cap F by ssh.root_login)
+reset_ssh
+printf 'PermitRootLogin yes\nPasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/50-cloud-init.conf
+printf 'APT::Periodic::Unattended-Upgrade "0";\n' > /etc/apt/apt.conf.d/99-grade-uu-off
+rm -f /etc/cron.d/zz-grade-backup
+run_audit fresh-server
+expect_grade fresh-server F
+expect_cap fresh-server F ssh.root_login
+
+# 2. Configured server -> A (no cap)
+setup_grade_a
+PATH="$GBASE:$PATH" run_audit configured-a
+expect_grade configured-a A
+expect_cap configured-a none
+
+# Provider firewall flag: declares without verifying, never raises grade
+rm -f "$GBASE/ufw"
+PATH="$GBASE:$PATH" run_audit provider-fw-no-host --provider-firewall
+expect provider-fw-no-host firewall.host FAIL
+expect provider-fw-no-host firewall.provider INFO
+msg_has provider-fw-no-host firewall.provider 'declared, not verified' "says declared, not verified"
+expect_grade provider-fw-no-host D
+expect_cap provider-fw-no-host D firewall.host
+setup_grade_a
+
+# 3. Docker 443->5432 and 5432->5432 -> F (cap F by exposure.docker_db)
+DOCK_STUB=$(mktemp -d)
+cat > "$DOCK_STUB/docker" <<'STUBEOF'
+#!/bin/bash
+case "$1" in
+  info) exit 0 ;;
+  ps) if [[ "$*" == *-q* ]]; then echo c1; else printf '%s\n' "$DOCK_PS"; fi ;;
+  inspect) printf '%s\n' "${DOCK_INSPECT:-/c1|bridge}" ;;
+esac
+STUBEOF
+chmod +x "$DOCK_STUB/docker"
+
+DOCK_PS='dbproxy|0.0.0.0:443->5432/tcp|postgres:16' PATH="$DOCK_STUB:$GBASE:$PATH" run_audit docker-443-to-5432
+expect docker-443-to-5432 exposure.docker_db FAIL
+expect_grade docker-443-to-5432 F
+expect_cap docker-443-to-5432 F exposure.docker_db
+
+DOCK_PS='pg|0.0.0.0:5432->5432/tcp|postgres:16' PATH="$DOCK_STUB:$GBASE:$PATH" run_audit docker-5432-to-5432
+expect docker-5432-to-5432 exposure.docker_db FAIL
+expect_grade docker-5432-to-5432 F
+expect_cap docker-5432-to-5432 F exposure.docker_db
+
+# 4. Game UDP port via Docker -> C (cap C by exposure.docker, NOT F)
+DOCK_PS='mcserver|0.0.0.0:25565->25565/udp|itzg/minecraft-server' PATH="$DOCK_STUB:$GBASE:$PATH" run_audit docker-game-udp
+expect docker-game-udp exposure.docker_db absent
+expect docker-game-udp exposure.docker FAIL
+expect_grade docker-game-udp C
+expect_cap docker-game-udp C exposure.docker
+
+# 5. Coolify with root by key -> paas profile auto-detected, grade A (NOT F, NOT C)
+mkdir -p /data/coolify
+usermod -aG sshusers root
+sed -i 's/^PermitRootLogin .*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config.d/00-vps-forge.conf
+DOCK_PS=$'coolify|0.0.0.0:8000->8000/tcp, 0.0.0.0:6001->6001/tcp, 0.0.0.0:6002->6002/tcp|ghcr.io/coollabsio/coolify:latest\ncoolify-proxy|0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp|traefik:v3' \
+  DOCK_INSPECT=$'/coolify|bridge\n/coolify-proxy|bridge' \
+  PATH="$DOCK_STUB:$GBASE:$PATH" run_audit coolify-paas
+expect_profile coolify-paas paas
+expect coolify-paas ssh.root_login PASS
+expect coolify-paas exposure.docker PASS
+expect_grade coolify-paas A
+expect_cap coolify-paas none
+rm -rf /data/coolify
+gpasswd -d root sshusers >/dev/null 2>&1 || true
+
+# 6. PermitRootLogin yes without passwords -> WARN, grade B (NOT F)
+setup_grade_a
+sed -i 's/^PermitRootLogin .*/PermitRootLogin yes/' /etc/ssh/sshd_config.d/00-vps-forge.conf
+PATH="$GBASE:$PATH" run_audit root-yes-no-pw
+expect root-yes-no-pw ssh.root_login WARN
+expect root-yes-no-pw ssh.password_auth PASS
+expect root-yes-no-pw ssh.kbdinteractive PASS
+expect_grade root-yes-no-pw B
+expect_cap root-yes-no-pw none
+
+# 7. Non-empty /etc/ld.so.preload -> D (cap D by compromise.preload, text says investigate, not proven rootkit)
+setup_grade_a
+ldconfig -p | awk '/libc\.so\.6 .*x86-64|libc\.so\.6 .*AArch64/{print $NF; exit}' > /etc/ld.so.preload
+PATH="$GBASE:$PATH" run_audit ld-preload
+expect ld-preload compromise.preload FAIL
+msg_has ld-preload compromise.preload 'investigate' "says investigate"
+python3 -I -c 'import json,re,sys
+m=[c["message"] for c in json.load(open(sys.argv[1]))["checks"] if c["id"]=="compromise.preload"]
+sys.exit(0 if m and not re.search(r"rootkit|proven|compromised", m[0], re.I) else 1)' "$OUT" \
+  && ok "ld-preload: does not call it proven compromise or rootkit" || bad "ld-preload: overstated message"
+expect_grade ld-preload D
+expect_cap ld-preload D compromise.preload
+rm -f /etc/ld.so.preload
+
+# 8. Unprivileged run -> incomplete, still surfaces triggered D or F cap
+setup_grade_a
+su -s /bin/bash forgeadmin -c "PATH='$GBASE:$PATH' bash '$AUDIT' --json" > "$OUT" || true
+expect_grade non-root-clean incomplete
+expect_cap non-root-clean none
+
+printf 'APT::Periodic::Unattended-Upgrade "0";\n' > /etc/apt/apt.conf.d/99-grade-uu-off
+su -s /bin/bash forgeadmin -c "PATH='$GBASE:$PATH' bash '$AUDIT' --json" > "$OUT" || true
+expect_grade non-root-cap-d incomplete
+expect_cap non-root-cap-d D updates.unattended
+rm -f /etc/apt/apt.conf.d/99-grade-uu-off
+
+add_toor
+su -s /bin/bash forgeadmin -c "PATH='$GBASE:$PATH' bash '$AUDIT' --json" > "$OUT" || true
+expect_grade non-root-cap-f incomplete
+expect_cap non-root-cap-f F accounts.uid0
+del_toor
+
+# 9. Custom backup timer -> backups.job PASS ("job found") + backups.restore INFO ("restore verified: no")
+setup_grade_a
+rm -f /etc/cron.d/zz-grade-backup
+MADE_SD_DIR=0
+if [[ ! -d /run/systemd/system ]]; then mkdir -p /run/systemd/system; MADE_SD_DIR=1; fi
+cat > "$GBASE/systemctl" <<'STUBEOF'
+#!/bin/bash
+case "$*" in
+  "is-active --quiet fail2ban") exit 0 ;;
+  "list-timers --no-legend") printf 'Sun 2026-12-27 03:00:00 UTC 5h left n/a n/a my-nightly-backup.timer my-nightly-backup.service\n' ;;
+  "is-enabled "*) echo enabled ;;
+  "list-units --no-legend") exit 0 ;;
+  "--failed --no-legend --plain") exit 0 ;;
+  *) exit 1 ;;
+esac
+STUBEOF
+chmod +x "$GBASE/systemctl"
+PATH="$GBASE:$PATH" run_audit custom-backup-timer
+expect custom-backup-timer backups.job PASS
+msg_has custom-backup-timer backups.job 'job found.*my-nightly-backup\.timer' "names the custom timer as job found"
+expect custom-backup-timer backups.restore INFO
+msg_has custom-backup-timer backups.restore 'restore verified: no' "distinguishes restore verified from job found"
+(( MADE_SD_DIR )) && rmdir /run/systemd/system 2>/dev/null || true
+MADE_SD_DIR=0
+
+# 10. --share and --share=md: zero canary leaks on stdout/stderr, byte-for-byte identical for different causes of same grade
+setup_grade_a
+useradd -M -s /bin/bash canaryuser77 2>/dev/null || true
+echo 'Port 22229' > /etc/ssh/sshd_config.d/02-canary-port.conf
+cat > "$DOCK_STUB/hostname" <<'STUBEOF'
+#!/bin/bash
+echo 'canaryhost99'
+STUBEOF
+chmod +x "$DOCK_STUB/hostname"
+SHARE_A_TXT=$(mktemp); SHARE_A_ERR=$(mktemp); SHARE_B_TXT=$(mktemp); SHARE_B_ERR=$(mktemp)
+SHARE_A_MD=$(mktemp); SHARE_A_MD_ERR=$(mktemp); SHARE_B_MD=$(mktemp); SHARE_B_MD_ERR=$(mktemp)
+
+# Cause 1 for F: Docker DB on 443->5432 with canary container name & IP
+DOCK_PS='canarybox88|203.0.113.249:5432->5432/tcp|postgres:16' \
+  PATH="$DOCK_STUB:$GBASE:$PATH" bash "$AUDIT" --share >"$SHARE_A_TXT" 2>"$SHARE_A_ERR" || true
+DOCK_PS='canarybox88|203.0.113.249:5432->5432/tcp|postgres:16' \
+  PATH="$DOCK_STUB:$GBASE:$PATH" bash "$AUDIT" --share=md >"$SHARE_A_MD" 2>"$SHARE_A_MD_ERR" || true
+
+# Cause 2 for F: extra UID 0 (no Docker at all)
+add_toor
+PATH="$DOCK_STUB:$GBASE:$PATH" bash "$AUDIT" --share >"$SHARE_B_TXT" 2>"$SHARE_B_ERR" || true
+PATH="$DOCK_STUB:$GBASE:$PATH" bash "$AUDIT" --share=md >"$SHARE_B_MD" 2>"$SHARE_B_MD_ERR" || true
+del_toor
+
+if [[ ! -s "$SHARE_A_ERR" && ! -s "$SHARE_A_MD_ERR" && ! -s "$SHARE_B_ERR" && ! -s "$SHARE_B_MD_ERR" ]]; then
+  ok "share: stderr is empty for both formats"
+else
+  bad "share: unexpected stderr output"
+fi
+if cmp -s "$SHARE_A_TXT" "$SHARE_B_TXT" && cmp -s "$SHARE_A_MD" "$SHARE_B_MD"; then
+  ok "share: two different causes of Grade F produce byte-for-byte identical cards"
+else
+  bad "share: cards differ for different causes of Grade F"
+fi
+for sf in "$SHARE_A_TXT" "$SHARE_A_MD"; do
+  if grep -qiE 'canaryhost99|canaryuser77|canarybox88|203\.0\.113\.249|22229|5432|exposure\.|accounts\.|/100|pass |warn |fail |cap' "$sf"; then
+    bad "share: leaked forbidden data in $sf: $(cat "$sf")"
+  else
+    ok "share: no canaries, score, counts, IDs, or reasons in $(basename "$sf")"
+  fi
+done
+rm -f /etc/ssh/sshd_config.d/02-canary-port.conf "$SHARE_A_TXT" "$SHARE_A_ERR" "$SHARE_B_TXT" "$SHARE_B_ERR" "$SHARE_A_MD" "$SHARE_A_MD_ERR" "$SHARE_B_MD" "$SHARE_B_MD_ERR"
+rm -rf "$DOCK_STUB"
+cleanup_gbase
+
 step "audit.sh is read-only"
 # docker-clean turns apt's pkgcache off in container images; real servers have it on, so move
 # it aside or a rebuilt pkgcache.bin would go unnoticed.
 DC=/etc/apt/apt.conf.d/docker-clean; DC_BAK=/root/docker-clean.moved
 [[ -e $DC ]] && mv "$DC" "$DC_BAK"
-snap() { find /etc /var/lib /var/cache/apt /usr/local /root -xdev -type f -print0 2>/dev/null | xargs -0 -r sha256sum 2>/dev/null | sort; }
+snap() {
+  find /etc /var/lib /var/cache/apt /usr/local /root -xdev -type f -print0 2>/dev/null | xargs -0 -r sha256sum 2>/dev/null | sort
+  find /etc /var/lib /var/cache/apt /usr/local /root -xdev -printf '%y %m %u:%g %p -> %l\n' 2>/dev/null | sort
+}
 before=$(mktemp); after=$(mktemp)
 snap > "$before"
-bash "$AUDIT" >/dev/null 2>&1; bash "$AUDIT" --json >/dev/null 2>&1
+bash "$AUDIT" >/dev/null 2>&1
+bash "$AUDIT" --json >/dev/null 2>&1
+bash "$AUDIT" --quiet --no-color >/dev/null 2>&1
+bash "$AUDIT" --share >/dev/null 2>&1
+bash "$AUDIT" --share=md >/dev/null 2>&1
+bash "$AUDIT" --provider-firewall >/dev/null 2>&1
+bash "$AUDIT" --profile=paas >/dev/null 2>&1
+bash "$AUDIT" --profile=default --provider-firewall --json >/dev/null 2>&1
 snap > "$after"
 [[ -e $DC_BAK ]] && mv "$DC_BAK" "$DC"
-if diff -q "$before" "$after" >/dev/null; then ok "no file in /etc, /var/lib, /var/cache/apt, /usr/local or /root changed"
-else bad "audit.sh changed files: $(diff "$before" "$after" | grep '^[<>]' | awk '{print $3}' | sort -u | head -n 5 | paste -sd' ' -)"; fi
+if diff -q "$before" "$after" >/dev/null; then ok "no file, mode, owner, or symlink in /etc, /var/lib, /var/cache/apt, /usr/local or /root changed"
+else bad "audit.sh changed files/metadata: $(diff "$before" "$after" | grep '^[<>]' | head -n 5 | paste -sd' | ' -)"; fi
 
 finish

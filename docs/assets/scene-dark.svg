@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="400" viewBox="0 0 1000 400">
+<rect x="0" y="0" width="1000" height="400" rx="16" fill="#0e1722"/>
+<rect x="16" y="16" width="968" height="237" rx="10" fill="#172331"/>
+<rect x="500" y="34" width="1" height="199" rx="0" fill="#364959"/>
+<path transform="translate(44 43) scale(1)" d="M2 3H32V14H2Z M2 20H32V31H2Z M7 8H10 M7 25H10 M22 8H26 M22 25H26" fill="none" stroke="#adbed0" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="96" y="70" fill="#f0f6fc" font-family="sans-serif" font-size="27" font-weight="600">Server</text>
+<text x="44" y="127" fill="#adbed0" font-family="monospace" font-size="26" font-weight="500">AllowUsers deploy</text>
+<text x="44" y="184" fill="#f0f6fc" font-family="monospace" font-size="31" font-weight="700">sshd -t: OK</text>
+<path transform="translate(542 43) scale(1)" d="M4 24V4H30V24 M1 25H33L30 30H4Z M10 10L14 14L10 18 M18 18H23" fill="none" stroke="#adbed0" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="594" y="70" fill="#f0f6fc" font-family="sans-serif" font-size="27" font-weight="600">Admin laptop</text>
+<text x="542" y="127" fill="#adbed0" font-family="monospace" font-size="26" font-weight="500">ssh … admin@vps true</text>
+<text x="542" y="184" fill="#ff9c88" font-family="monospace" font-size="31" font-weight="700">Permission denied …</text>
+<text x="44" y="225" fill="#adbed0" font-family="sans-serif" font-size="22" font-weight="400">SSH configuration accepted</text>
+<text x="542" y="225" fill="#adbed0" font-family="sans-serif" font-size="22" font-weight="400">New SSH connection refused</text>
+<rect x="44" y="85" width="410" height="1" rx="0" fill="#364959"/>
+<rect x="542" y="85" width="410" height="1" rx="0" fill="#364959"/>
+<rect x="40" y="291" width="240" height="2" rx="0" fill="#364959"/>
+<rect x="720" y="291" width="240" height="2" rx="0" fill="#364959"/>
+<path transform="translate(318 274) scale(1)" d="M17 3A14 14 0 1 1 16.9 3 M17 9V17L23 20" fill="none" stroke="#ffcb73" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="369" y="300" fill="#ffcb73" font-family="sans-serif" font-size="23" font-weight="600">1 minute later · timer expires</text>
+<rect x="16" y="329" width="968" height="56" rx="10" fill="#10342e"/>
+<text x="44" y="367" fill="#61e5b4" font-family="monospace" font-size="28" font-weight="700">ROLLED BACK …</text>
+<text x="542" y="367" fill="#61e5b4" font-family="monospace" font-size="29" font-weight="700">logged in as admin</text>
+<path d="M398 357H494L484 347M494 357L484 367" fill="none" stroke="#61e5b4" stroke-width="3"/>
+</svg>

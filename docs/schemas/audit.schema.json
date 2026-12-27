@@ -1,0 +1,149 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/mountain-beaver/vps-forge/blob/main/docs/schemas/audit.schema.json",
+  "title": "vps-forge audit report",
+  "description": "JSON output schema for skills/vps-forge/scripts/audit.sh (--json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tool",
+    "version",
+    "schema_version",
+    "host",
+    "os",
+    "date",
+    "root",
+    "score",
+    "grade",
+    "grade_cap",
+    "grade_cap_by",
+    "coverage",
+    "provider_firewall_declared",
+    "profile",
+    "counts",
+    "checks"
+  ],
+  "properties": {
+    "tool": {
+      "type": "string",
+      "const": "vps-forge-audit"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "schema_version": {
+      "type": "string",
+      "const": "1.3"
+    },
+    "host": {
+      "type": "string"
+    },
+    "os": {
+      "type": "string"
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "root": {
+      "type": "boolean"
+    },
+    "score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "grade": {
+      "type": "string",
+      "enum": ["A", "B", "C", "D", "F", "incomplete"]
+    },
+    "grade_cap": {
+      "type": ["string", "null"],
+      "enum": ["B", "C", "D", "F", null]
+    },
+    "grade_cap_by": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "checked",
+        "skipped",
+        "not_applicable",
+        "unknown_critical"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["full", "partial"]
+        },
+        "checked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_applicable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown_critical": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "provider_firewall_declared": {
+      "type": "boolean"
+    },
+    "profile": {
+      "type": "string",
+      "enum": ["default", "paas"]
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pass", "warn", "fail", "info", "skip"],
+      "properties": {
+        "pass": { "type": "integer", "minimum": 0 },
+        "warn": { "type": "integer", "minimum": 0 },
+        "fail": { "type": "integer", "minimum": 0 },
+        "info": { "type": "integer", "minimum": 0 },
+        "skip": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["section", "id", "status", "severity", "message"],
+        "properties": {
+          "section": { "type": "string" },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["PASS", "WARN", "FAIL", "INFO", "SKIP"]
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "high", "medium", "low", "info"]
+          },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}

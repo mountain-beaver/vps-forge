@@ -14,6 +14,8 @@ echo "PasswordAuthentication yes" > "$R/etc/ssh/sshd_config.d/00-test.conf"
 echo "rules-v1" > "$R/etc/ufw/user.rules"
 echo "admin ALL=(ALL) ALL" > "$R/etc/sudoers.d/admin"; chmod 440 "$R/etc/sudoers.d/admin"
 
+out=$(bash "$DEADMAN" status 2>&1); rc=$?
+[[ $rc == 0 && "$out" == "not armed"* ]] && ok "status before the first arm: exit 0, not armed" || bad "first status: rc=$rc $out"
 bash "$DEADMAN" snapshot >/dev/null || { bad "deadman snapshot"; finish; }
 [[ -f "$R/var/lib/vps-forge/deadman/latest/snapshot.tar" ]] && ok "snapshot written" || bad "no snapshot.tar"
 
@@ -287,5 +289,16 @@ for v in 1.2.3.256 1:2 2001:db8:::1 12345::1 1.2.3; do
   bash "$DEADMAN" arm 5 --ip "$v" >/dev/null 2>&1 && { bad "arm --ip $v accepted"; bash "$DEADMAN" disarm >/dev/null 2>&1; }
 done
 ok "--ip accepts IPv4/IPv6 literals only"
+
+# run: arms, passes arguments and the exit status through, stays armed (real units: deadman-external.sh)
+out=$(bash "$DEADMAN" run -- sh -c 'printf "%s|" "$@"; exit 42' x 'a b' '$HOME' 2>/dev/null); rc=$?
+[[ $rc == 42 && "$out" == 'a b|$HOME|' ]] && ok "run passes arguments and the exit status through" || bad "run: rc=$rc out=$out"
+out=$(bash "$DEADMAN" run -- true 2>&1); rc=$?
+[[ $rc == 0 && "$out" == *"already armed"* && "$out" == *"Still ARMED"* ]] && ok "a second run uses the armed snapshot and does not disarm" || bad "second run: rc=$rc out=$out"
+bash "$DEADMAN" run -- bash "$DEADMAN" disarm >/dev/null 2>&1 && bad "disarm inside run accepted" || ok "disarm inside run refused"
+bash "$DEADMAN" disarm >/dev/null 2>&1 || bad "disarm after run"
+marker="$R/must-not-exist"
+bash "$DEADMAN" run touch "$marker" >/dev/null 2>&1; bash "$DEADMAN" run --minutes 0 -- touch "$marker" >/dev/null 2>&1
+[[ ! -e "$marker" ]] && ok "bad usage never starts the command" || bad "the command ran despite bad usage"
 
 finish

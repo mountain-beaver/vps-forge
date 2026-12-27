@@ -22,6 +22,14 @@
    ```bash
    ssh host 'sudo install -m 755 /dev/stdin /usr/local/sbin/vps-forge-deadman' < scripts/deadman.sh
    ```
+   For one command, or a script on stdin, `run` arms and executes in one step:
+   ```bash
+   ssh host 'sudo vps-forge-deadman run -- ufw --force enable'
+   ssh host "sudo vps-forge-deadman run --minutes 10 --stdin-size $(wc -c < change.sh) -- bash -s" < change.sh
+   ```
+   - The command runs in its own systemd service: a dropped SSH session doesn't stop it (a script on stdin is received completely before anything is armed, and with `--stdin-size` a script that was cut off on the way is refused), and a rollback stops it with all its children before it restores files. Anything the command starts through systemd itself (`systemd-run`, `at`) is outside that.
+   - The exit status is the command's own, or 3 when a rollback ran meanwhile. Success and failure both leave the timer armed: test from a new connection, then disarm. A second `run` while armed uses the same timer and snapshot.
+   - When Docker's firewall rules were wiped during the window (`flush ruleset`), the rollback restarts Docker to bring published ports back, which restarts the containers unless `live-restore` is on.
 
 ## Non-interactive apt
 

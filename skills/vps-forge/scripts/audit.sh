@@ -1,44 +1,171 @@
 #!/usr/bin/env bash
 # vps-forge audit: read-only security and health audit for Debian/Ubuntu servers.
 #
-# Usage:  sudo bash audit.sh [--json] [--quiet] [--no-color]
+# Usage:  sudo bash audit.sh [--json] [--quiet] [--no-color] [--share[=md]] [--provider-firewall] [--profile default|paas]
 #         ssh host 'sudo bash -s -- --json' < audit.sh
 #
-# Changes nothing on the system. Runs without root, but then several checks are SKIPped.
+# Changes nothing on the system. Runs without root, but then grade is "incomplete" and some checks are SKIPped.
 # Exit status: 0 = no FAIL, 1 = at least one FAIL, 2 = usage error.
 # Part of vps-forge (MIT). https://github.com/mountain-beaver/vps-forge
 
 set -uo pipefail
 export LC_ALL=C
 
-VERSION="1.2.0"
+VERSION="1.3.0"
+SCHEMA_VERSION="1.3"
+REPO_URL="https://github.com/mountain-beaver/vps-forge"
 JSON=0
 QUIET=0
 COLOR=1
+SHARE=""
+PROVIDER_FW=0
+PROFILE_ARG="auto"
+PROFILE="default"
+PAAS_DETECTED=""
 [[ -t 1 ]] || COLOR=0
 
 usage() {
   sed -n '2,9p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true
-  echo "Options: --json  machine-readable output | --quiet  hide PASS/INFO lines | --no-color"
+  cat <<'EOF'
+Options:
+  --json                 machine-readable output
+  --quiet                hide PASS/INFO/SKIP lines
+  --no-color             disable ANSI colors
+  --share                safe shareable summary card (plain text)
+  --share=md             safe shareable summary card (Markdown)
+  --provider-firewall    declare an external provider firewall (not verified; does not raise score)
+  --profile default|paas force audit profile (default: auto-detect deploy panels)
+EOF
 }
 
-for arg in "$@"; do
-  case "$arg" in
+while (( $# )); do
+  case "$1" in
     --json) JSON=1 ;;
     --quiet) QUIET=1 ;;
     --no-color) COLOR=0 ;;
+    --provider-firewall) PROVIDER_FW=1 ;;
+    --share|--share=text) SHARE="text" ;;
+    --share=md) SHARE="md" ;;
+    --share=*) echo "unknown --share format: ${1#--share=} (use --share or --share=md)" >&2; exit 2 ;;
+    --profile=*)
+      PROFILE_ARG=${1#--profile=}
+      case "$PROFILE_ARG" in default|paas|auto) ;; *) echo "unknown profile: $PROFILE_ARG (use default or paas)" >&2; exit 2 ;; esac ;;
+    --profile)
+      shift
+      [[ $# -gt 0 ]] || { echo "--profile requires an argument (default or paas)" >&2; exit 2; }
+      PROFILE_ARG=$1
+      case "$PROFILE_ARG" in default|paas|auto) ;; *) echo "unknown profile: $PROFILE_ARG (use default or paas)" >&2; exit 2 ;; esac ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "unknown option: $arg" >&2; usage >&2; exit 2 ;;
+    *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
+  shift
 done
+if (( JSON )) && [[ -n "$SHARE" ]]; then
+  echo "--json and --share cannot be used together" >&2
+  exit 2
+fi
 
 IS_ROOT=0
 [[ ${EUID:-$(id -u)} -eq 0 ]] && IS_ROOT=1
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# ---------------------------------------------------------------- registry ---
+# Every emitted check ID must be listed here: "severity:cap:guardrail".
+#   severity:  critical (8), high (4), medium (2), low (1), info (0)
+#   cap:       F, D, C, or - (none); enforced when the check status is FAIL
+#   guardrail: 1 = PASS does not add points, WARN/FAIL adds weight only to denominator; 0 = normal
+declare -A CHECK_META=(
+  [os.supported]="high:D:0"
+  [os.kernel]="info:-:0"
+  [os.virt]="info:-:0"
+  [os.profile]="info:-:0"
+  [os.reboot]="medium:-:0"
+  [updates.pending]="medium:-:0"
+  [updates.unattended]="high:D:0"
+  [updates.last_run]="low:-:0"
+  [updates.third_party]="low:-:0"
+  [updates.auto_reboot]="info:-:0"
+  [updates.needrestart]="low:-:0"
+  [updates.pro]="info:-:0"
+  [ssh.effective]="critical:D:1"
+  [ssh.present]="info:-:0"
+  [ssh.boot]="high:D:0"
+  [ssh.port]="info:-:0"
+  [ssh.root_login]="critical:F:0"
+  [ssh.authmethods]="high:D:1"
+  [ssh.password_auth]="high:D:0"
+  [ssh.kbdinteractive]="high:D:0"
+  [ssh.empty_passwords]="high:D:1"
+  [ssh.pubkey]="medium:-:1"
+  [ssh.maxauthtries]="low:-:0"
+  [ssh.x11]="low:-:1"
+  [ssh.allowlist]="critical:F:0"
+  [ssh.match]="high:D:1"
+  [ssh.crypto]="medium:-:0"
+  [ssh.hostkeys]="info:-:0"
+  [ssh.dsa]="low:-:1"
+  [accounts.uid0]="critical:F:1"
+  [accounts.login_shells]="info:-:0"
+  [accounts.passwords]="critical:F:1"
+  [accounts.root_password]="info:-:0"
+  [accounts.sudo]="info:-:0"
+  [accounts.sudo_password_file]="high:-:1"
+  [accounts.nopasswd]="info:-:0"
+  [accounts.temp_sudo]="medium:-:1"
+  [accounts.keys]="info:-:0"
+  [accounts.keys_perm]="medium:-:1"
+  [firewall.host]="high:D:0"
+  [firewall.provider]="info:-:0"
+  [firewall.agent_ip]="medium:-:1"
+  [firewall.rules]="info:-:0"
+  [firewall.ipv6]="high:D:0"
+  [firewall.boot]="medium:-:0"
+  [exposure.listen]="medium:-:1"
+  [exposure.summary]="medium:-:0"
+  [exposure.note]="info:-:0"
+  [exposure.docker_backend]="info:-:0"
+  [exposure.docker_db]="critical:F:1"
+  [exposure.docker]="high:C:0"
+  [exposure.cloudflare]="medium:-:1"
+  [exposure.docker_count]="info:-:0"
+  [intrusion.agent_ip]="medium:-:1"
+  [intrusion.ips]="medium:-:0"
+  [intrusion.ignoreip]="low:-:1"
+  [kernel.sysctl]="medium:-:0"
+  [kernel.host]="low:-:0"
+  [kernel.congestion]="info:-:0"
+  [kernel.apparmor]="medium:-:0"
+  [time.sync]="low:-:0"
+  [resources.disk]="high:-:1"
+  [resources.inodes]="medium:-:1"
+  [resources.memory]="info:-:0"
+  [resources.swap]="low:-:1"
+  [resources.journal_persistent]="low:-:0"
+  [resources.journal_cap]="low:-:0"
+  [resources.journal_size]="info:-:0"
+  [services.failed]="medium:-:1"
+  [services.deadman]="medium:-:1"
+  [services.alerts]="low:-:0"
+  [backups.job]="medium:-:0"
+  [backups.last]="low:-:0"
+  [backups.restore]="info:-:0"
+  [changes.etckeeper]="low:-:0"
+  [compromise.preload]="high:D:1"
+  [compromise.tmp_exec]="medium:-:1"
+  [compromise.cron]="high:D:1"
+  [compromise.systemd]="high:D:1"
+  [compromise.deleted_exe]="high:D:1"
+  [compromise.memfd_exe]="medium:-:1"
+  [compromise.cpu]="info:-:0"
+)
+check_sev() { local m=${CHECK_META[$1]:-}; echo "${m%%:*}"; }
+check_cap() { local m=${CHECK_META[$1]:-}; m=${m#*:}; echo "${m%%:*}"; }
+check_guard() { local m=${CHECK_META[$1]:-}; echo "${m##*:}"; }
+
 # ---------------------------------------------------------------- results ---
 declare -a R_SECTION=() R_ID=() R_STATUS=() R_MSG=()
+declare -A R_NA=()
 CUR_SECTION="general"
 section() { CUR_SECTION="$1"; }
 MSG_MAX=800
@@ -72,6 +199,7 @@ warn() { report WARN "$1" "$2"; }
 fail() { report FAIL "$1" "$2"; }
 info() { report INFO "$1" "$2"; }
 skip() { report SKIP "$1" "$2"; }
+skip_na() { R_NA["$1"]=1; report SKIP "$1" "$2"; }
 need_root() { # id what
   if (( ! IS_ROOT )); then skip "$1" "needs root: $2"; return 1; fi
   return 0
@@ -109,10 +237,46 @@ if have systemd-detect-virt; then
   VIRT=$(systemd-detect-virt 2>/dev/null || true)
   case "$VIRT" in
     openvz|lxc|lxc-libvirt|systemd-nspawn|docker|podman|wsl)
-      warn os.virt "container-based ($VIRT): kernel tuning, swap, modules and some firewall features may be unavailable" ;;
+      info os.virt "container-based ($VIRT): kernel tuning, swap, modules and some firewall features may be unavailable" ;;
     "") info os.virt "virtualization: unknown" ;;
     *) info os.virt "virtualization: $VIRT" ;;
   esac
+fi
+# Detect deploy panels (references/paas.md) unless --profile=default was explicitly requested.
+detect_paas() {
+  local d="" dps=""
+  [[ -d /data/coolify ]] && d+="${d:+,}coolify"
+  [[ -d /etc/dokploy ]] && d+="${d:+,}dokploy"
+  [[ -d /captain ]] && d+="${d:+,}caprover"
+  if [[ -d /root/.kamal ]] || compgen -G '/home/*/.kamal' >/dev/null 2>&1; then
+    d+="${d:+,}kamal"
+  fi
+  if [[ -d /home/dokku ]] || have dokku; then
+    d+="${d:+,}dokku"
+  fi
+  if have docker && docker info >/dev/null 2>&1; then
+    dps=$(docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null || true)
+    grep -qi 'coolify' <<<"$dps" && [[ ",$d," != *,coolify,* ]] && d+="${d:+,}coolify"
+    grep -qi 'dokploy' <<<"$dps" && [[ ",$d," != *,dokploy,* ]] && d+="${d:+,}dokploy"
+    grep -qiE 'captain|caprover' <<<"$dps" && [[ ",$d," != *,caprover,* ]] && d+="${d:+,}caprover"
+    grep -qi 'kamal-proxy' <<<"$dps" && [[ ",$d," != *,kamal,* ]] && d+="${d:+,}kamal"
+  fi
+  PAAS_DETECTED=$d
+}
+if [[ "$PROFILE_ARG" == "paas" ]]; then
+  detect_paas
+  PROFILE="paas"
+  info os.profile "profile: paas (--profile${PAAS_DETECTED:+; detected: $PAAS_DETECTED})"
+elif [[ "$PROFILE_ARG" == "default" ]]; then
+  PROFILE="default"
+else
+  detect_paas
+  if [[ -n "$PAAS_DETECTED" ]]; then
+    PROFILE="paas"
+    info os.profile "profile: paas (auto-detected: $PAAS_DETECTED)"
+  else
+    PROFILE="default"
+  fi
 fi
 # In a container the host owns kernel.* sysctls, AppArmor and swap; net.* lives in the netns.
 CONTAINER=""
@@ -319,14 +483,6 @@ if [[ -n "$SSHD_T" ]]; then
     info ssh.port "listening port(s): ${SSH_PORTS// /,}$SSH_T_NOTE"
   fi
 
-  v=$(sget permitrootlogin)
-  case "$v" in
-    no) pass ssh.root_login "root login disabled" ;;
-    prohibit-password|without-password) warn ssh.root_login "root login allowed with keys (PermitRootLogin $v); use an admin user + sudo" ;;
-    forced-commands-only) info ssh.root_login "root login only for forced commands" ;;
-    *) fail ssh.root_login "root login allowed (PermitRootLogin ${v:-?})" ;;
-  esac
-
   methods=$(sget authenticationmethods)
   # AuthenticationMethods: space = alternatives, comma = all required. Real 2FA means EVERY
   # alternative list contains publickey. "publickey keyboard-interactive" lets a password alone in.
@@ -339,8 +495,34 @@ if [[ -n "$SSHD_T" ]]; then
     fi
   fi
 
-  v=$(sget passwordauthentication)
-  if [[ "$v" == "no" ]]; then
+  pw_v=$(sget passwordauthentication)
+  kbd_v=$(sget kbdinteractiveauthentication); [[ -z "$kbd_v" ]] && kbd_v=$(sget challengeresponseauthentication)
+  g_kbd=$kbd_v
+  usepam=$(sget usepam)
+  pw_effective=0; kbd_pw_effective=0
+  [[ "$pw_v" == "yes" ]] && (( ! key_required )) && pw_effective=1
+  [[ "$kbd_v" == "yes" && "$usepam" == "yes" ]] && (( ! key_required )) && kbd_pw_effective=1
+
+  v=$(sget permitrootlogin)
+  case "$v" in
+    no) pass ssh.root_login "root login disabled" ;;
+    prohibit-password|without-password)
+      if [[ "$PROFILE" == "paas" ]]; then
+        pass ssh.root_login "root login allowed with keys only (PermitRootLogin $v, expected for paas profile)"
+      else
+        warn ssh.root_login "root login allowed with keys (PermitRootLogin $v); use an admin user + sudo"
+      fi ;;
+    forced-commands-only) info ssh.root_login "root login only for forced commands" ;;
+    yes)
+      if (( pw_effective || kbd_pw_effective )); then
+        fail ssh.root_login "root login allowed with passwords (PermitRootLogin yes with password/keyboard-interactive authentication)"
+      else
+        warn ssh.root_login "PermitRootLogin is yes, though password and keyboard-interactive login are disabled (or a key is required); set PermitRootLogin no (or prohibit-password if root keys are needed)"
+      fi ;;
+    *) fail ssh.root_login "root login allowed (PermitRootLogin ${v:-?})" ;;
+  esac
+
+  if [[ "$pw_v" == "no" ]]; then
     pass ssh.password_auth "password authentication disabled"
   elif (( key_required )) && [[ ",${methods// /,}," == *",password,"* ]]; then
     # publickey,password: the password is a second factor, and setting it to no breaks sshd -t.
@@ -350,14 +532,11 @@ if [[ -n "$SSHD_T" ]]; then
     if (( key_required )); then
       info ssh.password_auth "PasswordAuthentication yes${srcs:+ (set in: $srcs)} has no effect while AuthenticationMethods $methods requires a key; set it to no so removing AuthenticationMethods can't bring passwords back"
     else
-    fail ssh.password_auth "password authentication enabled${srcs:+ (set in: $srcs; the first value read wins, so set PasswordAuthentication no in a drop-in that sorts before it, such as sshd_config.d/00-vps-forge.conf)}"
+      fail ssh.password_auth "password authentication enabled${srcs:+ (set in: $srcs; the first value read wins, so set PasswordAuthentication no in a drop-in that sorts before it, such as sshd_config.d/00-vps-forge.conf)}"
     fi
   fi
 
-  v=$(sget kbdinteractiveauthentication); [[ -z "$v" ]] && v=$(sget challengeresponseauthentication)
-  g_kbd=$v
-  usepam=$(sget usepam)
-  if [[ "$v" == "no" ]]; then
+  if [[ "$kbd_v" == "no" ]]; then
     pass ssh.kbdinteractive "keyboard-interactive disabled"
   elif (( key_required )); then
     pass ssh.kbdinteractive "keyboard-interactive only as a second factor after a key ($methods)"
@@ -454,27 +633,31 @@ if [[ -n "$SSHD_T" ]]; then
     m_ports=$(printf '%s\n' $SSH_PORTS | head -n 4); [[ -n "$m_ports" ]] || m_ports=22
     m_nports=$(wc -l <<<"$m_ports")
     g_pw=$(sget passwordauthentication); g_root=$(sget permitrootlogin)
-    m_pw=""; m_kb=""; m_n=0; ert=""
+    m_pw=""; m_kb=""; m_n=0; ert=""; ert_pw=0
     for u in vpsforge-check root $m_accounts; do
       m_ok=0
       for mp in $m_ports; do
         ev=$("$SSHD" -T -C "user=$u,host=203.0.113.1,addr=203.0.113.1,laddr=$LADDR,lport=$mp" 2>/dev/null) || continue
         m_ok=1
-        if [[ "$u" == root ]]; then
-          v=$(awk 'tolower($1)=="permitrootlogin"{print $2; exit}' <<<"$ev")
-          [[ "$v" == yes || -z "$ert" || ( "$ert" == no && "$v" != no ) ]] && ert=$v
-          continue
-        fi
-        who=$u; [[ "$u" == vpsforge-check ]] && who="any user"
-        (( m_nports > 1 )) && who+=" on port $mp"
         epw=$(awk 'tolower($1)=="passwordauthentication"{print $2; exit}' <<<"$ev")
         ekb=$(awk 'tolower($1)=="kbdinteractiveauthentication"{print $2; exit}' <<<"$ev")
+        [[ -z "$ekb" ]] && ekb=$(awk 'tolower($1)=="challengeresponseauthentication"{print $2; exit}' <<<"$ev")
         eam=$(awk 'tolower($1)=="authenticationmethods"{$1=""; sub(/^ /,""); print; exit}' <<<"$ev")
         m_key=0
         if [[ -n "$eam" && "$eam" != any ]]; then
           m_key=1
           for list in $eam; do [[ ",$list," == *",publickey,"* ]] || m_key=0; done
         fi
+        if [[ "$u" == root ]]; then
+          v=$(awk 'tolower($1)=="permitrootlogin"{print $2; exit}' <<<"$ev")
+          [[ "$v" == yes || -z "$ert" || ( "$ert" == no && "$v" != no ) ]] && ert=$v
+          if [[ "$v" == yes ]] && (( ! m_key )) && { [[ "$epw" == yes ]] || [[ "$ekb" == yes && "$usepam" == yes ]]; }; then
+            ert_pw=1
+          fi
+          continue
+        fi
+        who=$u; [[ "$u" == vpsforge-check ]] && who="any user"
+        (( m_nports > 1 )) && who+=" on port $mp"
         # the global setting is reported by ssh.password_auth / ssh.kbdinteractive already;
         # publickey,password is 2FA, where PasswordAuthentication yes is required
         if [[ "$epw" == yes && "$g_pw" != yes ]] && ! { (( m_key )) && [[ ",${eam// /,}," == *",password,"* ]]; }; then
@@ -486,15 +669,20 @@ if [[ -n "$SSHD_T" ]]; then
     done
     m_bad=""
     [[ -n "$m_pw" ]] && m_bad+="password login for $m_pw; "
-    [[ "$ert" == yes && "$g_root" != yes ]] && m_bad+="root login (PermitRootLogin yes); "
+    if (( ert_pw )) && ! { [[ "$g_root" == yes ]] && (( pw_effective || kbd_pw_effective )); }; then
+      m_bad+="root login with passwords (PermitRootLogin yes); "
+      fail ssh.root_login "Match block enables root login with passwords for outside connections: $matches"
+    fi
     [[ -n "$m_kb" && "$usepam" == yes ]] && m_bad+="keyboard-interactive with UsePAM (passwords) for $m_kb; "
     if (( m_n == 0 )); then
       warn ssh.match "Match blocks could not be evaluated (sshd -T -C failed for every account): $matches. Check them by hand: sshd -T -C user=<admin>,host=<your ip>,addr=<your ip>,laddr=$LADDR,lport=<port>"
     elif [[ -n "$m_bad" ]]; then
       fail ssh.match "Match blocks re-enable ${m_bad%; } for outside connections: $matches"
+    elif [[ "$ert" == yes && "$g_root" != yes ]]; then
+      warn ssh.match "Match blocks set PermitRootLogin yes without password login for outside connections: $matches"
     elif [[ -n "$m_kb" ]]; then
       warn ssh.match "Match blocks enable keyboard-interactive for $m_kb on outside connections: $matches"
-    elif [[ "$ert" == prohibit-password || "$ert" == without-password ]] && [[ "$g_root" == no ]]; then
+    elif [[ "$ert" == prohibit-password || "$ert" == without-password ]] && [[ "$g_root" == no ]] && [[ "$PROFILE" != "paas" ]]; then
       warn ssh.match "Match blocks allow root login with keys (PermitRootLogin $ert) for outside connections: $matches"
     else
       info ssh.match "Match blocks present (checked an outside client on port(s) $(paste -sd, - <<<"$m_ports") as any user, root and $((m_n-1)) login account(s)): $matches"
@@ -547,10 +735,10 @@ shells=$(awk -F: '$7 !~ /(nologin|false|sync|shutdown|halt)$/ {print $1}' /etc/p
 info accounts.login_shells "accounts with a login shell: ${shells:-none}"
 
 if need_root accounts.passwords "reading /etc/shadow"; then
-  empty=$(awk -F: '$2==""{print $1}' /etc/shadow | paste -sd, -)
+  empty=$(awk -F: '$2==""{print $1}' /etc/shadow 2>/dev/null | paste -sd, -)
   if [[ -n "$empty" ]]; then fail accounts.passwords "accounts with EMPTY password: $empty"
   else pass accounts.passwords "no empty passwords"; fi
-  rootpw=$(awk -F: '$1=="root"{print substr($2,1,1)}' /etc/shadow)
+  rootpw=$(awk -F: '$1=="root"{print substr($2,1,1)}' /etc/shadow 2>/dev/null)
   if [[ "$rootpw" == '$' ]]; then info accounts.root_password "root has a password (OK for console access; keep it strong and offline)"
   else info accounts.root_password "root password locked/unset"; fi
 fi
@@ -726,6 +914,9 @@ if (( ! FW_ACTIVE )) && (( IS_ROOT )); then
 elif (( ! IS_ROOT )); then
   skip firewall.host "needs root: reading firewall state"
 fi
+if (( PROVIDER_FW )); then
+  info firewall.provider "provider firewall declared, not verified (cannot be inspected from inside the server)"
+fi
 
 # --------------------------------------------------------------- exposure ---
 section exposure
@@ -774,17 +965,54 @@ if have ss; then
   (( IS_ROOT )) || info exposure.note "run as root to see process names"
 fi
 
+docker_port_is_db() { # port_or_range proto -> 0 if database/cache/DB-admin port for proto
+  local spec=$1 proto=$2 lo hi p
+  local -a db_ports=()
+  case "$proto" in
+    tcp) db_ports=(1433 1521 2379 2380 3306 5050 5432 5540 5984 6379 6432 7474 7687 8086 8123 9042 9200 9300 11211 26257 27017 27018 27019 33060) ;;
+    udp) db_ports=(11211) ;;
+    *) return 1 ;;
+  esac
+  if [[ "$spec" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+    lo=${BASH_REMATCH[1]}; hi=${BASH_REMATCH[2]}
+  elif [[ "$spec" =~ ^[0-9]+$ ]]; then
+    lo=$spec; hi=$spec
+  else
+    return 1
+  fi
+  for p in "${db_ports[@]}"; do
+    (( p >= lo && p <= hi )) && return 0
+  done
+  return 1
+}
+docker_is_db_panel() { # container_name image_name -> 0 if known DB admin panel
+  local text="${1:-} ${2:-}"
+  grep -qiE '(^|[^[:alnum:]])(adminer|phpmyadmin|pgadmin|phppgadmin|mongo-express|redis-commander|redisinsight|cloudbeaver|pgweb)($|[^[:alnum:]])' <<<"$text"
+}
+docker_port_is_paas() { # host_port proto -> 0 if expected PaaS panel/swarm service port
+  [[ "$PROFILE" == "paas" ]] || return 1
+  # Only the ports of the panel that is really here: Grafana on 3000 next to Coolify is a finding.
+  local p=",${PAAS_DETECTED:-coolify,dokploy,caprover},"
+  case "$1/$2" in
+    8000/tcp|6001/tcp|6002/tcp) [[ "$p" == *,coolify,* ]] ;;
+    3000/tcp) [[ "$p" == *,dokploy,* || "$p" == *,caprover,* ]] ;;
+    2377/tcp|7946/tcp|7946/udp|4789/udp) [[ "$p" == *,dokploy,* || "$p" == *,caprover,* || "$p" == *,coolify,* ]] ;;
+    *) return 1 ;;
+  esac
+}
+
 if have docker && docker info >/dev/null 2>&1; then
-  dock_flag=0; dock_web=0
+  dock_flag=0; dock_web=0; dock_paas=0
   # Published ports skip ufw's INPUT chain; the DOCKER-USER chain is where they can be filtered.
-  # Anything beyond Docker's lone RETURN counts as filtering (per family, iptables or nft).
-  du_rules() { # family: 4|6
+  # Only explicit DROP/REJECT rules count as potential filtering; non-drop rules (ACCEPT/LOG/RETURN)
+  # filter nothing, and even with DROP/REJECT rules audit.sh cannot verify they match these ports.
+  du_drop_rules() { # family: 4|6
     local ipt=iptables fam=ip out
     [[ "$1" == 6 ]] && ipt=ip6tables fam=ip6
     if have "$ipt" && out=$("$ipt" -S DOCKER-USER 2>/dev/null); then
-      grep '^-A DOCKER-USER ' <<<"$out" | grep -vx -- '-A DOCKER-USER -j RETURN'
+      grep -E '^-A DOCKER-USER .*-j (DROP|REJECT)\b' <<<"$out"
     elif have nft && out=$(nft list chain "$fam" filter DOCKER-USER 2>/dev/null); then
-      sed '1,/chain DOCKER-USER/d' <<<"$out" | grep -vE '^[[:space:]]*(\}|$|(counter packets [0-9]+ bytes [0-9]+ )?return$)'
+      sed '1,/chain DOCKER-USER/d' <<<"$out" | grep -vE '^[[:space:]]*(#|\}|$)' | grep -E '\b(drop|reject)\b'
     fi
   }
   DU4=0; DU6=0; DU_HINT="filter in DOCKER-USER"
@@ -794,21 +1022,44 @@ if have docker && docker info >/dev/null 2>&1; then
     DU_HINT="filter in an own nftables table (hook forward): Docker's nftables firewall backend has no DOCKER-USER chain"
     info exposure.docker_backend "Docker uses its nftables firewall backend: there is no DOCKER-USER chain, so audit.sh can't see filtering of published ports"
   else
-    (( IS_ROOT )) && [[ -n "$(du_rules 4)" ]] && DU4=1
-    (( IS_ROOT )) && [[ -n "$(du_rules 6)" ]] && DU6=1
+    (( IS_ROOT )) && [[ -n "$(du_drop_rules 4)" ]] && DU4=1
+    (( IS_ROOT )) && [[ -n "$(du_drop_rules 6)" ]] && DU6=1
   fi
-  # Every published mapping "HostIp:HostPort->Port/proto"; any non-loopback host IP bypasses ufw.
-  while IFS='|' read -r cname cports; do
+  # Every published mapping "HostIp:HostPort->ContainerPort/proto"; any non-loopback host IP bypasses ufw.
+  while IFS='|' read -r cname cports cimage; do
     [[ -n "$cname" ]] || continue
     cname=$(untrusted "$cname" 60)
-    all=""; public=""; private=""; web=""; filtered=""; cf_open=""
+    cimage=$(untrusted "${cimage:-}" 120)
+    all=""; public=""; private=""; web=""; paas_p=""; filtered=""; cf_open=""
+    db_all=""; db_public=""; db_filtered=""
     IFS=',' read -ra maps <<<"$cports"
     for m in "${maps[@]}"; do
       m=${m# }
       [[ "$m" == *"->"* ]] || continue
-      hip=${m%%->*}; hport=${hip##*:}; hip=${hip%:*}; hip=${hip#\[}; hip=${hip%\]}
-      proto=${m##*/}
+      hip=${m%%->*}; rhs=${m#*->}
+      hport=${hip##*:}; hip=${hip%:*}; hip=${hip#\[}; hip=${hip%\]}
+      proto=${rhs##*/}; cport=${rhs%/*}
       case "$hip" in 127.*|::1) continue ;; esac
+      case "$hip" in
+        10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*|fe80*|fd*)
+          private+="$m,"; continue ;;
+      esac
+      is_db=0
+      if docker_port_is_db "$hport" "$proto" || docker_port_is_db "$cport" "$proto" \
+         || { [[ "$proto" == tcp ]] && docker_is_db_panel "$cname" "$cimage"; }; then
+        is_db=1
+      fi
+      if (( is_db )); then
+        if [[ ( "$hip" == *:* && DU6 -eq 1 ) || ( "$hip" != *:* && DU4 -eq 1 ) ]]; then
+          db_filtered+="$m,"
+        else
+          case "$hip" in
+            0.0.0.0|::|'') db_all+="$m," ;;
+            *) db_public+="$m," ;;
+          esac
+        fi
+        continue
+      fi
       # A reverse proxy is meant to be reachable: HTTP, HTTPS and HTTP/3 (443/udp).
       if [[ "$hport/$proto" == 80/tcp || "$hport/$proto" == 443/tcp || "$hport/$proto" == 443/udp ]]; then
         web+="$m,"
@@ -817,9 +1068,10 @@ if have docker && docker info >/dev/null 2>&1; then
            && [[ ( "$hip" == *:* && DU6 -eq 0 ) || ( "$hip" != *:* && DU4 -eq 0 ) ]]; then cf_open+="$m,"; fi
         continue
       fi
-      case "$hip" in
-        10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*|fe80*|fd*) private+="$m,"; continue ;;
-      esac
+      if docker_port_is_paas "$hport" "$proto"; then
+        paas_p+="$m,"
+        continue
+      fi
       if [[ ( "$hip" == *:* && DU6 -eq 1 ) || ( "$hip" != *:* && DU4 -eq 1 ) ]]; then filtered+="$m,"; continue; fi
       case "$hip" in
         0.0.0.0|::|'') all+="$m," ;;
@@ -829,11 +1081,23 @@ if have docker && docker info >/dev/null 2>&1; then
     if [[ -n "$web" ]]; then dock_web=1
       info exposure.docker "container '$cname' publishes ${web%,} (web entry point, e.g. a reverse proxy); Docker bypasses ufw, so these are open to everyone whatever ufw says"
     fi
+    if [[ -n "$paas_p" ]]; then dock_paas=1
+      info exposure.docker "container '$cname' publishes ${paas_p%,} (paas panel port; close once dashboard is served over HTTPS, see references/paas.md)"
+    fi
     if [[ -n "$cf_open" ]]; then
       warn exposure.cloudflare "container '$cname' publishes ${cf_open%,} on all interfaces: the Cloudflare allowlist is in ufw (cf-sync), which Docker bypasses, so anyone can reach the proxy directly and skip Cloudflare. Allow only Cloudflare ranges to 80/443 in DOCKER-USER"
     fi
+    if [[ -n "$db_filtered" ]]; then dock_flag=1
+      warn exposure.docker_db "container '$cname' publishes ${db_filtered%,} publicly (database or DB admin panel); Docker bypasses ufw, DOCKER-USER has DROP/REJECT rules but filtering of these ports is not verified (check iptables -S DOCKER-USER; bind to 127.0.0.1 or remove ports:)"
+    fi
+    if [[ -n "$db_all" ]]; then dock_flag=1
+      fail exposure.docker_db "container '$cname' publishes ${db_all%,} on all interfaces (database or DB admin panel); Docker bypasses ufw. Remove ports: or bind to 127.0.0.1. If it must stay public, $DU_HINT"
+    fi
+    if [[ -n "$db_public" ]]; then dock_flag=1
+      fail exposure.docker_db "container '$cname' publishes ${db_public%,} on a public address (database or DB admin panel); Docker bypasses ufw. Remove ports: or bind to 127.0.0.1. If it must stay public, $DU_HINT"
+    fi
     if [[ -n "$filtered" ]]; then dock_flag=1
-      warn exposure.docker "container '$cname' publishes ${filtered%,} publicly; Docker bypasses ufw, but DOCKER-USER has filtering rules: verify they restrict these ports (iptables -S DOCKER-USER)"
+      warn exposure.docker "container '$cname' publishes ${filtered%,} publicly; Docker bypasses ufw, DOCKER-USER has DROP/REJECT rules but filtering of these ports is not verified (check iptables -S DOCKER-USER)"
     fi
     if [[ -n "$all" ]]; then dock_flag=1
       fail exposure.docker "container '$cname' publishes ${all%,} on all interfaces; Docker bypasses ufw. Bind to 127.0.0.1 or $DU_HINT"
@@ -844,15 +1108,23 @@ if have docker && docker info >/dev/null 2>&1; then
     if [[ -n "$private" ]]; then dock_flag=1
       warn exposure.docker "container '$cname' publishes ${private%,} on a private address; Docker bypasses ufw, so everyone on that network reaches it"
     fi
-  done < <(docker ps --format '{{.Names}}|{{.Ports}}' 2>/dev/null)
+  done < <(docker ps --format '{{.Names}}|{{.Ports}}|{{.Image}}' 2>/dev/null)
   # Host-network containers have no published ports; their listeners sit directly on the host.
   while IFS='|' read -r cname cmode; do
     [[ "$cmode" == host ]] || continue
     dock_flag=1
     warn exposure.docker "container '$(untrusted "${cname#/}" 60)' uses network_mode host: every port it opens is on the host's interfaces (see exposure.listen). Prefer a bridge network with ports bound to 127.0.0.1"
   done < <(docker ps -q 2>/dev/null | xargs -r docker inspect --format '{{.Name}}|{{.HostConfig.NetworkMode}}' 2>/dev/null)
-  (( dock_flag )) || pass exposure.docker "no container ports published beyond loopback$( (( dock_web )) && echo ' and web ports 80/443'), no host-network containers"
+  if (( ! dock_flag )); then
+    dock_ok="no container ports published beyond loopback"
+    (( dock_web )) && dock_ok+=", web ports 80/443"
+    (( dock_paas )) && dock_ok+=", paas panel ports"
+    pass exposure.docker "$dock_ok, no host-network containers"
+  fi
   info exposure.docker_count "$(docker ps -q 2>/dev/null | wc -l) running container(s)"
+elif have docker && { [[ -S /var/run/docker.sock ]] || { (( HAVE_SYSTEMD )) && systemctl is-active --quiet docker 2>/dev/null; }; }; then
+  skip exposure.docker_db "cannot query Docker daemon (needs root or docker socket access)"
+  skip exposure.docker "cannot query Docker daemon (needs root or docker socket access)"
 fi
 
 # ----------------------------------------------------------- intrusion ------
@@ -1003,13 +1275,13 @@ for f in /proc/sys/net/ipv4/conf/*/accept_redirects /proc/sys/net/ipv4/conf/*/se
 done
 if [[ -z "$bad" ]]; then pass kernel.sysctl "hardening sysctls set${CONTAINER:+ (net.* only)}"
 else warn kernel.sysctl "${bad%; }"; fi
-[[ -n "$CONTAINER" ]] && skip kernel.host "kernel.* and fs.* sysctls are host-controlled in a $CONTAINER container"
+[[ -n "$CONTAINER" ]] && skip_na kernel.host "kernel.* and fs.* sysctls are host-controlled in a $CONTAINER container"
 cc=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo "?")
 info kernel.congestion "TCP congestion control: $cc"
 if [[ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" == "Y" ]]; then
   pass kernel.apparmor "AppArmor enabled"
 elif [[ -n "$CONTAINER" ]]; then
-  skip kernel.apparmor "host-controlled in a $CONTAINER container"
+  skip_na kernel.apparmor "host-controlled in a $CONTAINER container"
 else
   warn kernel.apparmor "AppArmor not enabled"
 fi
@@ -1043,7 +1315,7 @@ mem_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
 swap_kb=$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)
 info resources.memory "RAM $((mem_kb/1024)) MiB, swap $((swap_kb/1024)) MiB"
 if (( mem_kb <= 2200000 && swap_kb == 0 )) && [[ -n "$CONTAINER" ]]; then
-  skip resources.swap "≤2 GB RAM and no swap, but swap is host-controlled in a $CONTAINER container"
+  skip_na resources.swap "≤2 GB RAM and no swap, but swap is host-controlled in a $CONTAINER container"
 elif (( mem_kb <= 2200000 && swap_kb == 0 )); then
   warn resources.swap "≤2 GB RAM and no swap: the OOM killer will take down services under load"
 fi
@@ -1096,7 +1368,8 @@ if [[ -z "$bk" ]]; then
   bk=$(untrusted "$bk" 200)
 fi
 if [[ -n "$bk" ]]; then
-  pass backups.job "backup job found: $bk"
+  pass backups.job "backup job found (detected by timer/cron name only): $bk"
+  info backups.restore "restore verified: no (a scheduled job does not verify backup integrity or restore; run a restore drill)"
   if (( HAVE_SYSTEMD )) && systemctl cat vps-forge-backup.service >/dev/null 2>&1; then
     res=$(systemctl show -p Result --value vps-forge-backup.service 2>/dev/null)
     last=$(systemctl show -p ExecMainExitTimestamp --value vps-forge-backup.service 2>/dev/null)
@@ -1106,6 +1379,7 @@ if [[ -n "$bk" ]]; then
   fi
 else
   warn backups.job "no backup job found (provider snapshots can't be detected from inside the VM)"
+  info backups.restore "restore verified: no (no backup job found)"
 fi
 
 # ------------------------------------------------------------ changes ------
@@ -1117,9 +1391,10 @@ else
 fi
 
 # ------------------------------------------------------------- compromise ---
+# Heuristics that warrant investigation; none of these alone proves a breach.
 section compromise
 if [[ -s /etc/ld.so.preload ]]; then
-  fail compromise.preload "/etc/ld.so.preload is not empty: classic rootkit technique, investigate: $(untrusted "$(head -c 200 /etc/ld.so.preload)" 200)"
+  fail compromise.preload "/etc/ld.so.preload is not empty; investigate: $(untrusted "$(head -c 200 /etc/ld.so.preload)" 200)"
 else
   pass compromise.preload "no ld.so.preload"
 fi
@@ -1131,15 +1406,15 @@ while IFS= read -r -d '' f; do
   (( tmpn <= 5 )) && tmpx+="${tmpx:+; }$(untrusted "$f")"
 done < <(find /tmp /var/tmp /dev/shm -maxdepth 3 -type f -perm /111 -print0 2>/dev/null)
 (( tmpn > 5 )) && tmpx+=" and $((tmpn-5)) more"
-if [[ -n "$tmpx" ]]; then warn compromise.tmp_exec "executables in temp dirs: $tmpx"
+if [[ -n "$tmpx" ]]; then warn compromise.tmp_exec "executables in temp dirs; investigate: $tmpx"
 else pass compromise.tmp_exec "no executables in /tmp, /var/tmp, /dev/shm"; fi
 cronbad=$(grep -lsE '(curl|wget)[^#]*\|[[:space:]]*(ba|da|z)?sh|base64[[:space:]]+(-d|--decode)' /etc/crontab /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /var/spool/cron/crontabs/* 2>/dev/null | paste -sd, -)
-if [[ -n "$cronbad" ]]; then warn compromise.cron "cron entries download-and-execute or decode base64: $(untrusted "$cronbad" 300)"
+if [[ -n "$cronbad" ]]; then fail compromise.cron "cron entries download-and-execute or decode base64; investigate: $(untrusted "$cronbad" 300)"
 else pass compromise.cron "no download-and-execute cron entries"; fi
 # Same pattern in locally installed systemd units, timers and drop-ins (package units under
 # /lib are left out; symlinks in *.wants are not followed by grep -r).
 unitbad=$(grep -rlsE '(curl|wget)[^#]*\|[[:space:]]*(ba|da|z)?sh|base64[[:space:]]+(-d|--decode)' /etc/systemd/system /etc/systemd/user /usr/local/lib/systemd /root/.config/systemd 2>/dev/null | head -n 10 | paste -sd, -)
-if [[ -n "$unitbad" ]]; then warn compromise.systemd "systemd units download-and-execute or decode base64: $(untrusted "$unitbad" 400)"
+if [[ -n "$unitbad" ]]; then fail compromise.systemd "systemd units download-and-execute or decode base64; investigate: $(untrusted "$unitbad" 400)"
 else pass compromise.systemd "no download-and-execute systemd units"; fi
 if (( IS_ROOT )); then
   deleted=""; deleted_tmp=""; deleted_memfd=""
@@ -1154,9 +1429,9 @@ if (( IS_ROOT )); then
       *) deleted+="${t##*/} " ;;
     esac
   done
-  if [[ -n "$deleted_tmp" ]]; then fail compromise.deleted_exe "processes running deleted binaries from temp/memfd: $deleted_tmp"; fi
+  if [[ -n "$deleted_tmp" ]]; then fail compromise.deleted_exe "processes running deleted binaries from temp dirs; investigate: $deleted_tmp"; fi
   if [[ -n "$deleted_memfd" ]]; then
-    warn compromise.memfd_exe "fileless (memfd) executables running: $deleted_memfd. Some runtimes do this legitimately; investigate if unknown"
+    warn compromise.memfd_exe "fileless (memfd) executables running; some runtimes do this legitimately, investigate if unknown: $deleted_memfd"
   fi
   if [[ -n "$deleted" ]]; then
     info compromise.deleted_exe "processes running replaced binaries (normal after upgrades; restart them): $(tr ' ' '\n' <<<"$deleted" | sort -u | paste -sd' ' -)"
@@ -1171,8 +1446,155 @@ P=0 W=0 F=0 I=0 S=0
 for s in "${R_STATUS[@]}"; do
   case "$s" in PASS) P=$((P+1));; WARN) W=$((W+1));; FAIL) F=$((F+1));; INFO) I=$((I+1));; SKIP) S=$((S+1));; esac
 done
-den=$(( 2*(P+W+F) ))
-SCORE=0; (( den > 0 )) && SCORE=$(( (200*P + 100*W + den/2) / den ))
+
+# Deduplicate repeated IDs by worst status: FAIL(4) > WARN(3) > SKIP(2) > PASS(1) > INFO(0).
+status_rank() {
+  case "$1" in FAIL) echo 4;; WARN) echo 3;; SKIP) echo 2;; PASS) echo 1;; *) echo 0;; esac
+}
+sev_weight() {
+  case "$1" in critical) echo 8;; high) echo 4;; medium) echo 2;; low) echo 1;; *) echo 0;; esac
+}
+grade_rank() { # higher = worse
+  case "$1" in A) echo 0;; B) echo 1;; C) echo 2;; D) echo 3;; F) echo 4;; *) echo 5;; esac
+}
+
+declare -A U_STATUS=()
+declare -a U_IDS=()
+for i in "${!R_ID[@]}"; do
+  id=${R_ID[$i]}
+  st=${R_STATUS[$i]}
+  if [[ -z "${U_STATUS[$id]:-}" ]]; then
+    U_IDS+=("$id")
+    U_STATUS[$id]=$st
+  else
+    cur_r=$(status_rank "${U_STATUS[$id]}")
+    new_r=$(status_rank "$st")
+    (( new_r > cur_r )) && U_STATUS[$id]=$st
+  fi
+done
+
+NUM=0; DEN=0; U_FAIL=0
+COV_CHECKED=0; COV_SKIPPED=0; COV_NA=0; COV_UNK_CRIT=0
+CAP_LEVEL=""
+declare -a CAP_F=() CAP_D=() CAP_C=() CAP_UNK=()
+
+for id in "${U_IDS[@]}"; do
+  st=${U_STATUS[$id]}
+  sev=$(check_sev "$id")
+  cap=$(check_cap "$id")
+  guard=$(check_guard "$id")
+  w=$(sev_weight "$sev")
+
+  case "$st" in
+    PASS|WARN|FAIL)
+      [[ "$sev" != "info" ]] && COV_CHECKED=$((COV_CHECKED+1))
+      ;;
+    SKIP)
+      if [[ -n "${R_NA[$id]:-}" ]]; then
+        COV_NA=$((COV_NA+1))
+      else
+        COV_SKIPPED=$((COV_SKIPPED+1))
+        if [[ "$sev" == "critical" ]]; then
+          COV_UNK_CRIT=$((COV_UNK_CRIT+1))
+          CAP_UNK+=("$id")
+        fi
+      fi
+      continue
+      ;;
+    INFO) continue ;;
+  esac
+
+  if [[ "$id" == "ssh.effective" && "$st" == "WARN" ]]; then
+    COV_UNK_CRIT=$((COV_UNK_CRIT+1))
+    CAP_UNK+=("$id")
+  fi
+
+  [[ "$st" == "FAIL" ]] && U_FAIL=$((U_FAIL+1))
+
+  if (( w > 0 )); then
+    if [[ "$guard" == "1" ]]; then
+      case "$st" in
+        WARN|FAIL) DEN=$((DEN + 4 * w)) ;;
+      esac
+    else
+      case "$st" in
+        PASS) NUM=$((NUM + 4 * w)); DEN=$((DEN + 4 * w)) ;;
+        WARN) NUM=$((NUM + w));     DEN=$((DEN + 4 * w)) ;;
+        FAIL)                       DEN=$((DEN + 4 * w)) ;;
+      esac
+    fi
+  fi
+
+  if [[ "$st" == "FAIL" && "$cap" != "-" && -n "$cap" ]]; then
+    case "$cap" in
+      F) CAP_F+=("$id") ;;
+      D) CAP_D+=("$id") ;;
+      C) CAP_C+=("$id") ;;
+    esac
+  fi
+done
+
+SCORE=0
+(( DEN > 0 )) && SCORE=$(( (100 * NUM + DEN / 2) / DEN ))
+
+if (( SCORE >= 90 && U_FAIL == 0 )); then TH_GRADE="A"
+elif (( SCORE >= 75 )); then TH_GRADE="B"
+elif (( SCORE >= 60 )); then TH_GRADE="C"
+elif (( SCORE >= 40 )); then TH_GRADE="D"
+else TH_GRADE="F"
+fi
+
+declare -a GRADE_CAP_BY=()
+if (( ${#CAP_F[@]} > 0 )); then
+  CAP_LEVEL="F"; GRADE_CAP_BY=("${CAP_F[@]}")
+elif (( ${#CAP_D[@]} > 0 )); then
+  CAP_LEVEL="D"; GRADE_CAP_BY=("${CAP_D[@]}")
+elif (( IS_ROOT )) && (( ${#CAP_C[@]} > 0 )); then
+  CAP_LEVEL="C"; GRADE_CAP_BY=("${CAP_C[@]}")
+elif (( IS_ROOT )) && (( COV_UNK_CRIT > 0 )) && [[ "$TH_GRADE" == "A" ]]; then
+  CAP_LEVEL="B"; GRADE_CAP_BY=("${CAP_UNK[@]}")
+fi
+
+if (( ! IS_ROOT )); then
+  GRADE="incomplete"
+  if [[ "$CAP_LEVEL" != "F" && "$CAP_LEVEL" != "D" ]]; then
+    CAP_LEVEL=""; GRADE_CAP_BY=()
+  fi
+else
+  GRADE=$TH_GRADE
+  if [[ -n "$CAP_LEVEL" ]]; then
+    if (( $(grade_rank "$CAP_LEVEL") >= $(grade_rank "$GRADE") )); then
+      GRADE=$CAP_LEVEL
+    else
+      CAP_LEVEL=""; GRADE_CAP_BY=()
+    fi
+  fi
+fi
+
+COV_STATUS="full"
+if (( ! IS_ROOT || COV_SKIPPED > 0 || COV_UNK_CRIT > 0 )); then COV_STATUS="partial"; fi
+
+os_share_name() {
+  local fam maj=""
+  case "${OS_ID,,}" in
+    debian) fam="Debian" ;;
+    ubuntu) fam="Ubuntu" ;;
+    rhel) fam="RHEL" ;;
+    rocky) fam="Rocky" ;;
+    almalinux) fam="AlmaLinux" ;;
+    centos) fam="CentOS" ;;
+    fedora) fam="Fedora" ;;
+    alpine) fam="Alpine" ;;
+    arch) fam="Arch" ;;
+    opensuse*|sles) fam="openSUSE" ;;
+    nixos) fam="NixOS" ;;
+    *) fam="Linux" ;;
+  esac
+  if [[ "$OS_VER" =~ ^([0-9]+) ]]; then maj=${BASH_REMATCH[1]}; fi
+  # An Ubuntu release is YY.MM: 24.04 and 24.10 are different systems.
+  [[ "$fam" == Ubuntu && "$OS_VER" =~ ^([0-9]+\.[0-9]+) ]] && maj=${BASH_REMATCH[1]}
+  printf '%s' "${fam}${maj:+ $maj}"
+}
 
 json_str() {
   local s=$1
@@ -1181,15 +1603,39 @@ json_str() {
   printf '"%s"' "$s"
 }
 
-if (( JSON )); then
-  printf '{"tool":"vps-forge-audit","version":%s,"host":%s,"os":%s,"date":%s,"root":%s,"score":%d,' \
-    "$(json_str "$VERSION")" "$(json_str "$(hostname)")" "$(json_str "$OS_PRETTY")" \
-    "$(json_str "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" "$([[ $IS_ROOT -eq 1 ]] && echo true || echo false)" "$SCORE"
+if [[ -n "$SHARE" ]]; then
+  os_sh=$(os_share_name)
+  if [[ "$SHARE" == "md" ]]; then
+    printf '**vps-forge audit %s**\n- OS: %s\n- Grade: %s\n- Date: %s\n- %s\n' \
+      "$VERSION" "$os_sh" "$GRADE" "$TODAY" "$REPO_URL"
+  else
+    printf 'vps-forge audit %s\nOS: %s\nGrade: %s\nDate: %s\n%s\n' \
+      "$VERSION" "$os_sh" "$GRADE" "$TODAY" "$REPO_URL"
+  fi
+elif (( JSON )); then
+  printf '{"tool":"vps-forge-audit","version":%s,"schema_version":%s,"host":%s,"os":%s,"date":%s,"root":%s,"score":%d,"grade":%s,' \
+    "$(json_str "$VERSION")" "$(json_str "$SCHEMA_VERSION")" "$(json_str "$(hostname)")" "$(json_str "$OS_PRETTY")" \
+    "$(json_str "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" "$([[ $IS_ROOT -eq 1 ]] && echo true || echo false)" "$SCORE" "$(json_str "$GRADE")"
+  if [[ -n "$CAP_LEVEL" ]]; then
+    printf '"grade_cap":%s,' "$(json_str "$CAP_LEVEL")"
+  else
+    printf '"grade_cap":null,'
+  fi
+  printf '"grade_cap_by":['
+  for i in "${!GRADE_CAP_BY[@]}"; do
+    (( i > 0 )) && printf ','
+    printf '%s' "$(json_str "${GRADE_CAP_BY[$i]}")"
+  done
+  printf '],"coverage":{"status":%s,"checked":%d,"skipped":%d,"not_applicable":%d,"unknown_critical":%d},' \
+    "$(json_str "$COV_STATUS")" "$COV_CHECKED" "$COV_SKIPPED" "$COV_NA" "$COV_UNK_CRIT"
+  printf '"provider_firewall_declared":%s,"profile":%s,' \
+    "$([[ $PROVIDER_FW -eq 1 ]] && echo true || echo false)" "$(json_str "$PROFILE")"
   printf '"counts":{"pass":%d,"warn":%d,"fail":%d,"info":%d,"skip":%d},"checks":[' "$P" "$W" "$F" "$I" "$S"
   for i in "${!R_ID[@]}"; do
     (( i > 0 )) && printf ','
-    printf '{"section":%s,"id":%s,"status":%s,"message":%s}' \
-      "$(json_str "${R_SECTION[$i]}")" "$(json_str "${R_ID[$i]}")" "$(json_str "${R_STATUS[$i]}")" "$(json_str "${R_MSG[$i]}")"
+    sev=$(check_sev "${R_ID[$i]}")
+    printf '{"section":%s,"id":%s,"status":%s,"severity":%s,"message":%s}' \
+      "$(json_str "${R_SECTION[$i]}")" "$(json_str "${R_ID[$i]}")" "$(json_str "${R_STATUS[$i]}")" "$(json_str "${sev:-info}")" "$(json_str "${R_MSG[$i]}")"
   done
   printf ']}\n'
 else
@@ -1199,7 +1645,7 @@ else
     cP="" cW="" cF="" cI="" cS="" cB="" c0=""
   fi
   printf '%svps-forge audit %s%s · %s · %s · %s\n' "$cB" "$VERSION" "$c0" "$(clean "$(hostname)")" "$(clean "$OS_PRETTY")" "$(date -u +%Y-%m-%dT%H:%MZ)"
-  (( IS_ROOT )) || printf '%s(not root: some checks skipped)%s\n' "$cW" "$c0"
+  (( IS_ROOT )) || printf '%s(not root: grade is incomplete; some checks skipped)%s\n' "$cW" "$c0"
   last=""
   for i in "${!R_ID[@]}"; do
     st=${R_STATUS[$i]}
@@ -1209,8 +1655,22 @@ else
     fi
     case "$st" in PASS) c=$cP;; WARN) c=$cW;; FAIL) c=$cF;; INFO) c=$cI;; *) c=$cS;; esac
     printf '  %s%-4s%s  %-28s %s\n' "$c" "$st" "$c0" "${R_ID[$i]}" "${R_MSG[$i]}"
+    sev=$(check_sev "${R_ID[$i]}")
+    if [[ ( "$st" == FAIL || "$st" == WARN ) && ( "$sev" == critical || "$sev" == high ) ]]; then
+      printf '        %sdocs: %s/blob/main/docs/checks/%s.md%s\n' "$cS" "$REPO_URL" "${R_ID[$i]}" "$c0"
+    fi
   done
-  printf '\n%sScore: %d/100%s   pass %d · warn %d · fail %d · info %d · skip %d\n' "$cB" "$SCORE" "$c0" "$P" "$W" "$F" "$I" "$S"
+  cap_note=""
+  if (( IS_ROOT )) && [[ -n "$CAP_LEVEL" ]]; then
+    cap_note=" (capped at $CAP_LEVEL by $(IFS=,; echo "${GRADE_CAP_BY[*]}"))"
+  elif (( ! IS_ROOT )) && [[ -n "$CAP_LEVEL" ]]; then
+    cap_note=" (not root; capped at $CAP_LEVEL by $(IFS=,; echo "${GRADE_CAP_BY[*]}"))"
+  elif (( ! IS_ROOT )); then
+    cap_note=" (not root)"
+  fi
+  printf '\n%sGrade: %s%s · Score: %d/100%s   pass %d · warn %d · fail %d · info %d · skip %d\n' \
+    "$cB" "$GRADE" "$cap_note" "$SCORE" "$c0" "$P" "$W" "$F" "$I" "$S"
+  printf 'Share a safe summary card (no host, IP, or findings): audit.sh --share  (or --share=md)\n'
 fi
 
 (( F > 0 )) && exit 1
