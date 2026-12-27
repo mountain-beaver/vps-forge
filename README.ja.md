@@ -1,89 +1,72 @@
 <p align="center"><sub><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <b>日本語</b> · <a href="README.ru.md">Русский</a></sub></p>
 
-<!-- translation of README.md, source sha256: bef966b914bf -->
+<!-- translation of README.md, source sha256: c880398fbe99 -->
 
-# vps-forge
+<p><picture>
+  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/mobile-dark.svg">
+  <source media="(max-width: 700px)" srcset="docs/assets/readme/mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/title-dark.svg">
+  <img src="docs/assets/readme/title-light.svg" width="100%" alt="vps-forge。AI が VPS を安全に設定。締め出されても、サーバーが元に戻します。オレンジ色の猫が鍵をつかもうとサーバーラックの間を跳んでいます。">
+</picture></p>
 
-Claude Code、Codex、Cursor で **Debian と Ubuntu の VPS を設定・強化するスキル**です。設定変更後に新しい SSH 接続でログインできなければ、タイマーで元の設定に戻ります。
+**vps-forge** は、Claude Code、Codex、Cursor、Copilot、Gemini CLI に Debian や Ubuntu サーバーの構築と保護を教える無料のスキルです。SSH やファイアウォールの変更でログインできなくなっても、**5 分後にサーバーが変更を取り消します。**
 
-**インストール** · Node.js 22.20+ · [その他の方法](docs/guide.md#quick-start)
+**ゲームスタート** · Node.js 22.20+ · [その他のインストール方法](docs/guide.md#quick-start)
 
 ```bash
-npx skills add \
-  mountain-beaver/vps-forge -g
+npx skills add mountain-beaver/vps-forge -g
 ```
 
-## AI を使わずにサーバー上で読み取り専用の監査を実行
+あとは、してほしいことをエージェントに伝えます。
 
-<!-- audit-example:start -->
+> このサーバーを Docker アプリの本番環境にして。HTTPS、バックアップ、スマホへの通知も付けて。
+
+<p><picture>
+  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/map-mobile-dark.svg">
+  <source media="(max-width: 700px)" srcset="docs/assets/readme/map-mobile-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/map-dark.svg">
+  <img src="docs/assets/readme/map-light.svg" width="100%" alt="ワールドマップ。SSH 鍵、ファイアウォール、fail2ban、自動更新、Docker、HTTPS、バックアップ、スマホ通知を経て本番サーバーへ。">
+</picture></p>
+
+全ルートでも、1 か所だけでも頼めます。「SSH をポート 2222 に移して fail2ban を追加して。それ以外は何もしないで。」 [その他の例](docs/guide.md#what-you-say-what-you-get)
+
+## 締め出されても、サーバーが自力で続けます
+
+<p><picture>
+  <source media="(max-width: 700px)" srcset="docs/assets/readme/continue-mobile.svg">
+  <img src="docs/assets/readme/continue.svg" width="100%" alt="ログインが拒否され、猫が落ちます。タイマーが 05:00 からカウントダウンし、サーバーが保存した設定を復元すると、猫はチェックポイントに戻り admin としてログインできます。">
+</picture></p>
+
+SSH やファイアウォールの危険な変更の前に、エージェントは設定を保存し、**サーバー上で**タイマーを開始します。新しい接続でログインできれば、エージェントがタイマーを止めます。できなければ、サーバーが自動で元の設定に戻します。
+
+[ロールバックの仕組み](docs/guide.md#every-risky-change-has-an-automatic-undo) · [締め出しと復旧の記録](docs/assets/deadman-demo.json)
+
+## 同じ AI で、スキルの有無を比較
+
+<p><picture>
+  <source media="(max-width: 700px)" srcset="docs/assets/readme/scores-mobile.svg">
+  <img src="docs/assets/readme/scores.svg" width="100%" alt="ハイスコア、各 60 回。ファイアウォール有効：スキルなし 46 回、あり 60 回。SSH スキャンで不合格なし：4 回と 60 回。管理者自身の IP をブロック：7 回と 0 回。">
+</picture></p>
+
+<sub>実際の仮想マシンで Claude Opus 5.5 とリリース前のスキルを使用。検査項目はスキルの作者が作成し、総合点の差の約 70% はスキルの既定値に合致する項目によるものです。 <a href="docs/bench/method.md">測定方法と限界</a></sub>
+
+## あなたのサーバーは何点？
+
+AI を使わずに A から F の評価がわかります。スクリプトは読み取るだけで、何も変更しません。
+
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/mountain-beaver/vps-forge/v1.3.0/skills/vps-forge/scripts/audit.sh
-less audit.sh          # root で何かを実行する前に中身を読む
-sudo bash audit.sh     # 読み取り専用。--json で機械可読な出力
+less audit.sh          # まず中身を読む
+sudo bash audit.sh
 ```
 
-```text
-EXPOSURE
-  FAIL  exposure.docker_db  container 'db' publishes 0.0.0.0:5432->5432/tcp … on all
-        interfaces (database or DB admin panel); Docker bypasses ufw. …
-…
-Grade: F (capped at F by exposure.docker_db) · Score: 54/100
-```
+[評価の意味](docs/guide.md#grades)
 
-テスト用 VM の出力の抜粋です（Ubuntu 24.04、Postgres コンテナを外部に公開）。`--share` を付けると、OS、評価、日付だけのカードを出力します。[評価の意味](docs/guide.md#grades)
-<!-- audit-example:end -->
+## 始める前に
 
-## 新しい SSH 接続でログインできなかったら？
+> [!IMPORTANT]
+> スキルは root で動作します。先にプロバイダーでスナップショットを取り、復旧用コンソールの場所を確認してください。プロバイダー側のファイアウォールの変更は、タイマーでは元に戻せません。
 
-<p><picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/mobile-dark.svg">
-  <source media="(max-width: 700px)" srcset="docs/assets/mobile-light.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/scene-dark.svg">
-  <img src="docs/assets/scene-light.svg" width="100%" alt="SSH の設定チェックは通りますが、新しいログインは拒否されます。1 分後に設定が元に戻り、管理者が再びログインできます。">
-</picture></p>
-
-**[SSH デモの記録](docs/assets/deadman-demo.json) · 抜粋**. テストスクリプトが `AllowUsers deploy` を設定しました。SSH の設定は有効でしたが、管理者はログインできませんでした。1 分後に設定が戻り、再び接続できました。
-
-SSH、ファイアウォール、sudo、PAM の設定を変更する前に、エージェントは設定を保存してタイマーを開始します。既定は **5 分**です。変更を検証し、新しい接続でログインできた場合にのみタイマーを解除します。 [ロールバックの仕組み](docs/guide.md#every-risky-change-has-an-automatic-undo)
-
-## エージェントが管理者自身の IP をブロックした頻度は？
-
-<p><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bans-dark.svg">
-  <img src="docs/assets/bans-light.svg" width="100%" alt="各マスは結果別に並べた 1 回の試行です。管理者 IP のブロックはスキルなしで 7 回、ありで 0 回でした。">
-</picture></p>
-
-**スキルなしで 60 回中 7 回、ありで 60 回中 0 回。どちらのグループでもアクセスを失った例はありません。** 実際の仮想マシンで Claude Opus 5.5 を使い、リリース前のスキルの有無を比較しました。リリース済みのバージョンは未測定です。
-
-採点プログラムはスキルの作者が作成しました。総合点の差の約 70% は、スキルの既定値に合致する検査項目によるものです。
-
-| 検査項目 | スキルなし | スキルあり |
-|---|---:|---:|
-| ファイアウォール有効 | 46/60 | 60/60 |
-| `ssh-audit` エラーなし | 4/60 | 60/60 |
-
-警告は許容します。 [手法と限界](docs/bench/method.md) · [生データ](docs/bench/results.json)
-
-## エージェントの新しいセッションを開始する
-
-> vps-forge で VPS を監査してください。変更は加えず、最初に直すべき点を教えてください。
-
-**変更を承認する前に**、プロバイダー側でスナップショットを取り、復旧用コンソールの場所を確認してください。プロバイダー側のファイアウォール設定はタイマーで戻せません。エージェントが `vps-forge-deadman arm` を実行せずに SSH やファイアウォールを変更しようとしたら、停止してください。
-
-## 次に依頼すること
-
-- **新しい VPS** · Docker アプリをデプロイして、HTTPS、バックアップ、スマホへの通知を設定してください。
-- **既存サーバー** · SSH をポート 2222 に移し、fail2ban を追加してください。他は変更しないでください。
-- **非公開アクセス** · SSH は Tailscale 経由のみ許可してください。
-
-[その他の例](docs/guide.md#what-you-say-what-you-get) · [設定とプロファイル](docs/server.md) · [よくある質問と復旧方法](docs/guide.md#faq)
-
-## プロジェクト
-
-[エージェント向けの手順](skills/vps-forge/SKILL.md) · [開発への参加](CONTRIBUTING.md) · [セキュリティ問題を非公開で報告](SECURITY.md)
-
-## ライセンス
-
-[MIT](LICENSE)。このスキルは root としてサーバーに変更を加えます。慎重に動くよう作られていますが、システムの責任はあなたにあります。スナップショットとコンソールへのアクセスを確保し、スキルが実行する内容を読んでください。
+[ガイド](docs/guide.md) · [設定](docs/server.md) · [エージェントが読む内容](skills/vps-forge/SKILL.md) · [貢献する](CONTRIBUTING.md) · [セキュリティ](SECURITY.md) · [MIT](LICENSE)
 
 <p align="center"><sub>これは英語版 README の翻訳です。内容が異なる場合は英語版が正しいものとします。誤りに気づいたら <a href="https://github.com/mountain-beaver/vps-forge/issues">issue</a> でお知らせください。</sub></p>
