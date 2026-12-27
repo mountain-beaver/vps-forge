@@ -1,6 +1,6 @@
 <p align="center"><sub><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <b>Русский</b></sub></p>
 
-<!-- translation of README.md, source sha256: c880398fbe99 -->
+<!-- translation of README.md, source sha256: ca2b7041dd87 -->
 
 <p><picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/mobile-dark.svg">
@@ -8,6 +8,14 @@
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/title-dark.svg">
   <img src="docs/assets/readme/title-light.svg" width="100%" alt="vps-forge. ИИ защищает ваш VPS. Потеряли доступ? Сервер вернёт настройки. Рыжий кот прыгает между серверными стойками за ключом.">
 </picture></p>
+
+<p align="center">
+  <a href="https://github.com/mountain-beaver/vps-forge/releases/latest"><img alt="Последняя версия" src="https://img.shields.io/github/v/release/mountain-beaver/vps-forge?style=flat-square&amp;labelColor=111632&amp;color=ea5227&amp;label=version"></a>
+  <a href="https://github.com/mountain-beaver/vps-forge/actions/workflows/ci.yml"><img alt="Состояние CI" src="https://img.shields.io/github/actions/workflow/status/mountain-beaver/vps-forge/ci.yml?branch=main&amp;style=flat-square&amp;labelColor=111632&amp;label=CI"></a>
+  <a href="LICENSE"><img alt="Лицензия: MIT" src="https://img.shields.io/badge/license-MIT-0b7879?style=flat-square&amp;labelColor=111632"></a>
+  <img alt="Debian 12, 13" src="https://img.shields.io/badge/Debian-12%20%7C%2013-335384?style=flat-square&amp;labelColor=111632">
+  <img alt="Ubuntu 22.04, 24.04, 26.04" src="https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-335384?style=flat-square&amp;labelColor=111632">
+</p>
 
 **vps-forge** учит Claude Code, Codex, Cursor, Copilot и Gemini CLI настраивать и защищать серверы на Debian и Ubuntu. Это бесплатный навык для ИИ-агента. Если изменение SSH или файрвола закроет вам вход, **сервер сам отменит его через 5 минут.**
 

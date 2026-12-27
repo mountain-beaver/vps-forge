@@ -7,6 +7,14 @@
   <img src="docs/assets/readme/title-light.svg" width="100%" alt="vps-forge. Your AI secures your VPS. Locked out? It rolls back. An orange cat leaps between server racks to grab a key.">
 </picture></p>
 
+<p align="center">
+  <a href="https://github.com/mountain-beaver/vps-forge/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/mountain-beaver/vps-forge?style=flat-square&amp;labelColor=111632&amp;color=ea5227&amp;label=version"></a>
+  <a href="https://github.com/mountain-beaver/vps-forge/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/mountain-beaver/vps-forge/ci.yml?branch=main&amp;style=flat-square&amp;labelColor=111632&amp;label=CI"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-0b7879?style=flat-square&amp;labelColor=111632"></a>
+  <img alt="Debian 12, 13" src="https://img.shields.io/badge/Debian-12%20%7C%2013-335384?style=flat-square&amp;labelColor=111632">
+  <img alt="Ubuntu 22.04, 24.04, 26.04" src="https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-335384?style=flat-square&amp;labelColor=111632">
+</p>
+
 **vps-forge** is a free skill that teaches Claude Code, Codex, Cursor, Copilot and Gemini CLI to set up and secure a Debian or Ubuntu server. If an SSH or firewall change locks you out, **the server undoes it after 5 minutes.**
 
 **Press start** · Node.js 22.20+ · [Other ways to install](docs/guide.md#quick-start)

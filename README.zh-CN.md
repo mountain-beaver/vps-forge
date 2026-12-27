@@ -1,6 +1,6 @@
 <p align="center"><sub><a href="README.md">English</a> · <b>简体中文</b> · <a href="README.ja.md">日本語</a> · <a href="README.ru.md">Русский</a></sub></p>
 
-<!-- translation of README.md, source sha256: c880398fbe99 -->
+<!-- translation of README.md, source sha256: ca2b7041dd87 -->
 
 <p><picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/mobile-dark.svg">
@@ -8,6 +8,14 @@
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/title-dark.svg">
   <img src="docs/assets/readme/title-light.svg" width="100%" alt="vps-forge。让 AI 加固你的 VPS。被锁在外面？服务器会自动回滚。一只橘猫在服务器机架之间跃起，去抓一把钥匙。">
 </picture></p>
+
+<p align="center">
+  <a href="https://github.com/mountain-beaver/vps-forge/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/mountain-beaver/vps-forge?style=flat-square&amp;labelColor=111632&amp;color=ea5227&amp;label=version"></a>
+  <a href="https://github.com/mountain-beaver/vps-forge/actions/workflows/ci.yml"><img alt="CI 状态" src="https://img.shields.io/github/actions/workflow/status/mountain-beaver/vps-forge/ci.yml?branch=main&amp;style=flat-square&amp;labelColor=111632&amp;label=CI"></a>
+  <a href="LICENSE"><img alt="许可证：MIT" src="https://img.shields.io/badge/license-MIT-0b7879?style=flat-square&amp;labelColor=111632"></a>
+  <img alt="Debian 12, 13" src="https://img.shields.io/badge/Debian-12%20%7C%2013-335384?style=flat-square&amp;labelColor=111632">
+  <img alt="Ubuntu 22.04, 24.04, 26.04" src="https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-335384?style=flat-square&amp;labelColor=111632">
+</p>
 
 **vps-forge** 是一项免费技能，教 Claude Code、Codex、Cursor、Copilot 和 Gemini CLI 配置并加固 Debian 或 Ubuntu 服务器。如果更改 SSH 或防火墙后你无法登录，**服务器会在 5 分钟后自动撤销更改。**
 
