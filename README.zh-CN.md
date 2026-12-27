@@ -1,6 +1,6 @@
 <p align="center"><sub><a href="README.md">English</a> · <b>简体中文</b> · <a href="README.ja.md">日本語</a> · <a href="README.ru.md">Русский</a></sub></p>
 
-<!-- translation of README.md, source sha256: ca2b7041dd87 -->
+<!-- translation of README.md, source sha256: e72387095b15 -->
 
 <p><picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/mobile-dark.svg">
@@ -17,7 +17,9 @@
   <img alt="Ubuntu 22.04, 24.04, 26.04" src="https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-335384?style=flat-square&amp;labelColor=111632">
 </p>
 
-**vps-forge** 是一项免费技能，教 Claude Code、Codex、Cursor、Copilot 和 Gemini CLI 配置并加固 Debian 或 Ubuntu 服务器。如果更改 SSH 或防火墙后你无法登录，**服务器会在 5 分钟后自动撤销更改。**
+**你的 AI 智能体能登录你的服务器。vps-forge 教它登录之后该做什么。**
+
+你租了一台 Debian 或 Ubuntu 服务器，让 Claude Code、Codex、Cursor、Copilot 或 Gemini CLI 来配置。有了这项免费技能，智能体会按一套经过测试的计划执行：关闭不该开放的入口，配置更新、HTTPS、备份和告警，并检查自己的工作。如果它对 SSH 或防火墙的更改让你无法登录，**服务器会在 5 分钟后自动撤销更改。**
 
 **开始游戏** · Node.js 22.20+ · [其他安装方式](docs/guide.md#quick-start)
 
@@ -29,6 +31,17 @@ npx skills add mountain-beaver/vps-forge -g
 
 > 把这台服务器配置成生产环境，运行我的 Docker 应用，要有 HTTPS、备份和手机告警。
 
+## 接下来会发生什么
+
+1. 智能体最多问四个简短的问题：服务器的用途、需要多严格的防护、告警和备份发到哪里。
+2. 它先检查服务器，不做任何更改，给出 A 到 F 的评级，并向你展示计划。
+3. 它按计划逐步执行，每一步都说明改了什么、为什么改。
+4. 最后它从外部测试结果，并给你一份报告：前后的评级、登录方式，以及还需要你完成的事项。
+
+[观看一次真实运行](docs/guide.md#see-it-work)
+
+## 它会配置什么
+
 <p><picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/map-mobile-dark.svg">
   <source media="(max-width: 700px)" srcset="docs/assets/readme/map-mobile-light.svg">
@@ -36,7 +49,31 @@ npx skills add mountain-beaver/vps-forge -g
   <img src="docs/assets/readme/map-light.svg" width="100%" alt="世界地图。SSH 密钥、防火墙、fail2ban、自动更新、Docker、HTTPS、备份和手机告警，一路通向生产服务器。">
 </picture></p>
 
-可以走完整条路线，也可以只去一站：“把 SSH 改到 2222 端口并添加 fail2ban，别的都不要动。” [更多示例](docs/guide.md#what-you-say-what-you-get)
+| 站点 | 完成后的服务器 |
+|---|---|
+| **SSH 密钥** | 你用自己的密钥以普通管理员用户登录。root 登录和密码登录都已关闭，猜密码也进不来。 |
+| **防火墙** | 除需要的端口外全部关闭，IPv4 和 IPv6 一致。Docker 会绕过防火墙开放的端口也包括在内。 |
+| **fail2ban** | 反复登录失败的地址会被封禁。你的地址会先加入忽略列表。 |
+| **自动更新** | 安全更新自动安装。 |
+| **Docker** | 容器位于 Web 服务器之后。数据库不对互联网开放。 |
+| **HTTPS** | Caddy 或 nginx 为你的域名提供服务，证书自动续期。 |
+| **备份** | 每天将加密副本发送到另一块磁盘或云存储。智能体会实际恢复一次，证明备份可用。 |
+| **手机告警** | 通过 ntfy、Telegram 或 webhook 通知你 SSH 登录、服务故障、磁盘写满或备份失败。 |
+| **生产服务器** | 服务器上的 `SERVER.md` 文件说明每个开放端口的用途以及如何恢复数据。 |
+
+**适用于** Debian 12 和 13、Ubuntu 22.04、24.04 和 26.04，新服务器和正在运行的服务器均可。**不适用于** Fedora 或 RHEL、Kubernetes 节点、Proxmox，以及没有 root 权限的主机。
+
+## 可以全做，也可以只做一件事
+
+| 你说 | 智能体会做 |
+|---|---|
+| “检查我的服务器，什么都不要改。” | 给出一份把最严重问题排在前面的报告和一份计划。 |
+| “把 SSH 改到 2222 端口并添加 fail2ban，别的都不要动。” | 只做这两件事，并用一行说明它还发现了什么。 |
+| “只允许通过 Tailscale 使用 SSH。” | 确认能通过 Tailscale 登录之后，才关闭公网 SSH。 |
+| “我的服务器被入侵了吗？” | 查找入侵迹象。如果发现，就停下来并帮助你重建服务器。 |
+| “为 Coolify 准备好这台 VPS。” | 同样的防护，但保留 Coolify 所需的访问权限和端口。 |
+
+[更多示例](docs/guide.md#what-you-say-what-you-get)
 
 ## 被锁在外面？服务器会自己继续
 

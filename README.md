@@ -15,7 +15,9 @@
   <img alt="Ubuntu 22.04, 24.04, 26.04" src="https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-335384?style=flat-square&amp;labelColor=111632">
 </p>
 
-**vps-forge** is a free skill that teaches Claude Code, Codex, Cursor, Copilot and Gemini CLI to set up and secure a Debian or Ubuntu server. If an SSH or firewall change locks you out, **the server undoes it after 5 minutes.**
+**Your AI agent can log in to your server. vps-forge teaches it what to do there.**
+
+You rent a Debian or Ubuntu server and ask Claude Code, Codex, Cursor, Copilot or Gemini CLI to set it up. With this free skill the agent follows a tested plan: it closes what should be closed, sets up updates, HTTPS, backups and alerts, and checks its own work. If one of its SSH or firewall changes locks you out, **the server undoes it after 5 minutes.**
 
 **Press start** · Node.js 22.20+ · [Other ways to install](docs/guide.md#quick-start)
 
@@ -27,6 +29,17 @@ Then tell your agent what you want:
 
 > Make this a production server for my Docker app, with HTTPS, backups and phone alerts.
 
+## What happens next
+
+1. The agent asks up to four short questions: what the server is for, how strict to be, where to send alerts and backups.
+2. It checks the server without changing anything, gives it a grade from A to F and shows you a plan.
+3. It works through the plan step by step and says what it changes and why.
+4. It tests the result from outside, and you get a report: the grade before and after, how to log in, and what is left for you to do.
+
+[Watch a real run](docs/guide.md#see-it-work)
+
+## What it sets up
+
 <p><picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/map-mobile-dark.svg">
   <source media="(max-width: 700px)" srcset="docs/assets/readme/map-mobile-light.svg">
@@ -34,7 +47,31 @@ Then tell your agent what you want:
   <img src="docs/assets/readme/map-light.svg" width="100%" alt="World map. SSH keys, firewall, fail2ban, updates, Docker, HTTPS, backups and phone alerts lead to a production server.">
 </picture></p>
 
-Ask for the whole route or a single stop: "Move SSH to port 2222 and add fail2ban. Nothing else." [More examples](docs/guide.md#what-you-say-what-you-get)
+| Stop | On your server afterwards |
+|---|---|
+| **SSH keys** | You log in with your key as a normal admin user. Root and password logins are off, so guessing passwords gets nobody in. |
+| **Firewall** | Every port is closed except the ones you need, on IPv4 and IPv6. That includes ports Docker would open past the firewall. |
+| **fail2ban** | Addresses that keep failing to log in get banned. Yours goes on the ignore list first. |
+| **Updates** | Security updates install themselves. |
+| **Docker** | Your containers sit behind the web server. Databases aren't open to the internet. |
+| **HTTPS** | Caddy or nginx serves your domain with a certificate that renews itself. |
+| **Backups** | An encrypted copy goes to another disk or cloud storage every day. The agent restores from it once to prove it works. |
+| **Phone alerts** | ntfy, Telegram or a webhook tells you about SSH logins, failed services, a full disk or a failed backup. |
+| **Production server** | A `SERVER.md` file on the server explains every open port and how to restore. |
+
+**Works on** Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04, new servers and running ones. **Not for** Fedora or RHEL, Kubernetes nodes, Proxmox, or hosting without root.
+
+## Ask for all of it, or one thing
+
+| You say | The agent does |
+|---|---|
+| "Audit my server. Change nothing." | A report with the worst problems first, and a plan. |
+| "Move SSH to port 2222 and add fail2ban. Nothing else." | Exactly that, and one line about what else it noticed. |
+| "SSH only through Tailscale." | Closes public SSH, but only after a login through Tailscale works. |
+| "Is my server hacked?" | Looks for signs of a break-in. If it finds any, it stops and helps you rebuild. |
+| "Get this VPS ready for Coolify." | The same protection, with the access and ports Coolify needs left open. |
+
+[More examples](docs/guide.md#what-you-say-what-you-get)
 
 ## Locked out? The server continues without you
 

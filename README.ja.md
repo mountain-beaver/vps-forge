@@ -1,6 +1,6 @@
 <p align="center"><sub><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <b>日本語</b> · <a href="README.ru.md">Русский</a></sub></p>
 
-<!-- translation of README.md, source sha256: ca2b7041dd87 -->
+<!-- translation of README.md, source sha256: e72387095b15 -->
 
 <p><picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/mobile-dark.svg">
@@ -17,7 +17,9 @@
   <img alt="Ubuntu 22.04, 24.04, 26.04" src="https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-335384?style=flat-square&amp;labelColor=111632">
 </p>
 
-**vps-forge** は、Claude Code、Codex、Cursor、Copilot、Gemini CLI に Debian や Ubuntu サーバーの構築と保護を教える無料のスキルです。SSH やファイアウォールの変更でログインできなくなっても、**5 分後にサーバーが変更を取り消します。**
+**AI エージェントはサーバーにログインできます。vps-forge は、そこで何をすべきかを教えます。**
+
+Debian か Ubuntu のサーバーを借りて、Claude Code、Codex、Cursor、Copilot、Gemini CLI に設定を頼むとします。この無料スキルがあれば、エージェントはテスト済みの手順に従います。不要な入口を閉じ、更新、HTTPS、バックアップ、通知を設定し、自分の作業を確認します。SSH やファイアウォールの変更でログインできなくなっても、**5 分後にサーバーが変更を取り消します。**
 
 **ゲームスタート** · Node.js 22.20+ · [その他のインストール方法](docs/guide.md#quick-start)
 
@@ -29,6 +31,17 @@ npx skills add mountain-beaver/vps-forge -g
 
 > このサーバーを Docker アプリの本番環境にして。HTTPS、バックアップ、スマホへの通知も付けて。
 
+## この後の流れ
+
+1. エージェントが最大 4 つの短い質問をします。サーバーの用途、保護の厳しさ、通知とバックアップの送り先です。
+2. 何も変更せずにサーバーを調べ、A から F の評価を付けて、計画を見せます。
+3. 計画を順に進め、何をなぜ変えるのかをその都度伝えます。
+4. 最後に外部から結果をテストし、レポートを渡します。前後の評価、ログイン方法、あなたに残された作業がわかります。
+
+[実際の実行を見る](docs/guide.md#see-it-work)
+
+## 設定する内容
+
 <p><picture>
   <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/map-mobile-dark.svg">
   <source media="(max-width: 700px)" srcset="docs/assets/readme/map-mobile-light.svg">
@@ -36,7 +49,31 @@ npx skills add mountain-beaver/vps-forge -g
   <img src="docs/assets/readme/map-light.svg" width="100%" alt="ワールドマップ。SSH 鍵、ファイアウォール、fail2ban、自動更新、Docker、HTTPS、バックアップ、スマホ通知を経て本番サーバーへ。">
 </picture></p>
 
-全ルートでも、1 か所だけでも頼めます。「SSH をポート 2222 に移して fail2ban を追加して。それ以外は何もしないで。」 [その他の例](docs/guide.md#what-you-say-what-you-get)
+| ステージ | 設定後のサーバー |
+|---|---|
+| **SSH 鍵** | 自分の鍵を使い、一般の管理者ユーザーとしてログインします。root とパスワードでのログインは無効なので、パスワードを推測しても入れません。 |
+| **ファイアウォール** | 必要なポート以外は IPv4 も IPv6 もすべて閉じます。Docker がファイアウォールを迂回して開くポートも対象です。 |
+| **fail2ban** | ログインに何度も失敗するアドレスをブロックします。あなたのアドレスは先に除外リストに入ります。 |
+| **自動更新** | セキュリティ更新は自動で入ります。 |
+| **Docker** | コンテナは Web サーバーの背後に置かれます。データベースはインターネットに公開されません。 |
+| **HTTPS** | Caddy か nginx があなたのドメインを配信し、証明書は自動で更新されます。 |
+| **バックアップ** | 暗号化したコピーを毎日、別のディスクかクラウドストレージに送ります。エージェントが一度復元して、使えることを確かめます。 |
+| **スマホ通知** | SSH ログイン、サービスの停止、ディスクの満杯、バックアップの失敗を ntfy、Telegram、webhook で知らせます。 |
+| **本番サーバー** | サーバー上の `SERVER.md` に、開いているすべてのポートの理由と復元方法が書かれています。 |
+
+**対応環境：** Debian 12 と 13、Ubuntu 22.04、24.04、26.04。新しいサーバーにも稼働中のサーバーにも使えます。**対象外：** Fedora や RHEL、Kubernetes ノード、Proxmox、root 権限のないホスティング。
+
+## 全部でも、1 つだけでも
+
+| あなたの依頼 | エージェントの作業 |
+|---|---|
+| 「サーバーを点検して。何も変更しないで。」 | 深刻な問題から順に並べたレポートと計画を出します。 |
+| 「SSH をポート 2222 に移して fail2ban を追加して。それ以外は何もしないで。」 | その 2 つだけを行い、ほかに気づいた点を 1 行で伝えます。 |
+| 「SSH は Tailscale 経由だけにして。」 | Tailscale 経由のログインを確認してから、公開 SSH を閉じます。 |
+| 「サーバーは侵入されている？」 | 侵入の痕跡を探します。見つかれば作業を止め、再構築を手伝います。 |
+| 「この VPS を Coolify 用に準備して。」 | 同じ保護をしつつ、Coolify に必要なアクセスとポートは開けておきます。 |
+
+[その他の例](docs/guide.md#what-you-say-what-you-get)
 
 ## 締め出されても、サーバーが自力で続けます
 
