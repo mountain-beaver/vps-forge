@@ -1,9 +1,9 @@
 <p align="center"><sub><a href="README.md">English</a> · <b>简体中文</b> · <a href="README.ja.md">日本語</a> · <a href="README.ru.md">Русский</a></sub></p>
 
-<!-- translation of README.md, source sha256: e72387095b15 -->
+<!-- translation of README.md, source sha256: d612bb9e97e4 -->
 
 <p><picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/mobile-dark.svg">
+  <source media="(max-width: 700px) and (prefers-color-scheme:dark)" srcset="docs/assets/readme/mobile-dark.svg">
   <source media="(max-width: 700px)" srcset="docs/assets/readme/mobile-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/title-dark.svg">
   <img src="docs/assets/readme/title-light.svg" width="100%" alt="vps-forge。让 AI 加固你的 VPS。被锁在外面？服务器会自动回滚。一只橘猫在服务器机架之间跃起，去抓一把钥匙。">
@@ -43,7 +43,7 @@ npx skills add mountain-beaver/vps-forge -g
 ## 它会配置什么
 
 <p><picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/map-mobile-dark.svg">
+  <source media="(max-width: 700px) and (prefers-color-scheme:dark)" srcset="docs/assets/readme/map-mobile-dark.svg">
   <source media="(max-width: 700px)" srcset="docs/assets/readme/map-mobile-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/map-dark.svg">
   <img src="docs/assets/readme/map-light.svg" width="100%" alt="世界地图。SSH 密钥、防火墙、fail2ban、自动更新、Docker、HTTPS、备份和手机告警，一路通向生产服务器。">

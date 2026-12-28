@@ -1,9 +1,9 @@
 <p align="center"><sub><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <b>日本語</b> · <a href="README.ru.md">Русский</a></sub></p>
 
-<!-- translation of README.md, source sha256: e72387095b15 -->
+<!-- translation of README.md, source sha256: d612bb9e97e4 -->
 
 <p><picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/mobile-dark.svg">
+  <source media="(max-width: 700px) and (prefers-color-scheme:dark)" srcset="docs/assets/readme/mobile-dark.svg">
   <source media="(max-width: 700px)" srcset="docs/assets/readme/mobile-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/title-dark.svg">
   <img src="docs/assets/readme/title-light.svg" width="100%" alt="vps-forge。AI が VPS を安全に設定。締め出されても、サーバーが元に戻します。オレンジ色の猫が鍵をつかもうとサーバーラックの間を跳んでいます。">
@@ -43,7 +43,7 @@ npx skills add mountain-beaver/vps-forge -g
 ## 設定する内容
 
 <p><picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/map-mobile-dark.svg">
+  <source media="(max-width: 700px) and (prefers-color-scheme:dark)" srcset="docs/assets/readme/map-mobile-dark.svg">
   <source media="(max-width: 700px)" srcset="docs/assets/readme/map-mobile-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/map-dark.svg">
   <img src="docs/assets/readme/map-light.svg" width="100%" alt="ワールドマップ。SSH 鍵、ファイアウォール、fail2ban、自動更新、Docker、HTTPS、バックアップ、スマホ通知を経て本番サーバーへ。">

@@ -1,7 +1,7 @@
 <p align="center"><sub><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ru.md">Русский</a></sub></p>
 
 <p><picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/mobile-dark.svg">
+  <source media="(max-width: 700px) and (prefers-color-scheme:dark)" srcset="docs/assets/readme/mobile-dark.svg">
   <source media="(max-width: 700px)" srcset="docs/assets/readme/mobile-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/title-dark.svg">
   <img src="docs/assets/readme/title-light.svg" width="100%" alt="vps-forge. Your AI secures your VPS. Locked out? It rolls back. An orange cat leaps between server racks to grab a key.">
@@ -41,7 +41,7 @@ Then tell your agent what you want:
 ## What it sets up
 
 <p><picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/assets/readme/map-mobile-dark.svg">
+  <source media="(max-width: 700px) and (prefers-color-scheme:dark)" srcset="docs/assets/readme/map-mobile-dark.svg">
   <source media="(max-width: 700px)" srcset="docs/assets/readme/map-mobile-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/map-dark.svg">
   <img src="docs/assets/readme/map-light.svg" width="100%" alt="World map. SSH keys, firewall, fail2ban, updates, Docker, HTTPS, backups and phone alerts lead to a production server.">
